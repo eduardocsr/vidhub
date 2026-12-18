@@ -25,9 +25,11 @@ import {
   ArrowUp,
   ArrowDown,
   ListMusic,
+  Sparkles,
+  FileText,
 } from 'lucide-react';
 import { formatDuration, formatCompactCount, getChannelKey } from '../utils/format';
-import { api } from '../services/api';
+import { api, fetchSyncedLyrics } from '../services/api';
 import { CompactVideoRow } from './VideoCard';
 
 export default function PlayerView({
@@ -103,6 +105,64 @@ export default function PlayerView({
   const [descOpen, setDescOpen] = useState(false);
   const [chaptersExpanded, setChaptersExpanded] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [ambientGlow, setAmbientGlow] = useState(() => {
+    try {
+      const saved = localStorage.getItem('vidhub_ambient');
+      return saved === null ? true : JSON.parse(saved);
+    } catch {
+      return true;
+    }
+  });
+  const [lyricsOpen, setLyricsOpen] = useState(false);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [lyricsData, setLyricsData] = useState(null);
+  const activeLyricRef = useRef(null);
+
+  useEffect(() => {
+    localStorage.setItem('vidhub_ambient', JSON.stringify(ambientGlow));
+  }, [ambientGlow]);
+
+  // Limpiar letras al cambiar de video
+  useEffect(() => {
+    setLyricsData(null);
+    setLyricsLoading(false);
+  }, [videoData?.id]);
+
+  // Cargar letras sincronizadas (LRCLIB) cuando el usuario abre el panel de Letra
+  useEffect(() => {
+    if (!lyricsOpen || !videoData?.title || lyricsData !== null) return undefined;
+    let cancelled = false;
+    setLyricsLoading(true);
+    fetchSyncedLyrics(videoData.title, videoData.channel, videoData.duration)
+      .then((res) => {
+        if (!cancelled) setLyricsData(res);
+      })
+      .finally(() => {
+        if (!cancelled) setLyricsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lyricsOpen, videoData?.id, videoData?.title, videoData?.channel, videoData?.duration, lyricsData]);
+
+  const activeLyricIdx = React.useMemo(() => {
+    if (!lyricsData?.synced?.length) return -1;
+    let idx = -1;
+    for (let i = 0; i < lyricsData.synced.length; i += 1) {
+      if (currentTime >= lyricsData.synced[i].time - 0.25) {
+        idx = i;
+      } else {
+        break;
+      }
+    }
+    return idx;
+  }, [lyricsData, currentTime]);
+
+  useEffect(() => {
+    if (lyricsOpen && activeLyricIdx >= 0 && activeLyricRef.current) {
+      activeLyricRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [activeLyricIdx, lyricsOpen]);
 
   const activeMediaEl = () => {
     if (bgHandoffRef.current && audioRef.current) return audioRef.current;
@@ -708,55 +768,62 @@ export default function PlayerView({
                 </button>
               </div>
 
-              {/* Escenario de Video */}
-              <div className="video-stage" style={{ display: mode === 'video' ? 'block' : 'none', position: 'relative' }}>
-                <video
-                  ref={videoRef}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  poster={videoData?.thumbnail || undefined}
-                  onTimeUpdate={handleTimeUpdate}
-                  onWaiting={() => setBuffering(true)}
-                  onPlaying={() => {
-                    lastActivePlayAtRef.current = Date.now();
-                    setBuffering(false);
-                    setIsPlaying(true);
-                  }}
-                  onCanPlay={() => setBuffering(false)}
-                  onPlay={() => {
-                    lastActivePlayAtRef.current = Date.now();
-                    setIsPlaying(true);
-                  }}
-                  onPause={() => {
-                    if (!bgHandoffRef.current) setIsPlaying(false);
-                  }}
-                  onEnded={handleMediaEnded}
-                  onError={handleMediaError}
-                />
-                {buffering && (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      top: 14,
-                      left: 14,
-                      padding: '6px 12px',
-                      borderRadius: 999,
-                      background: 'rgba(9, 9, 12, 0.82)',
-                      backdropFilter: 'blur(8px)',
-                      color: '#ffffff',
-                      fontSize: '0.76rem',
-                      fontWeight: 700,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 7,
-                      pointerEvents: 'none',
-                    }}
-                  >
-                    <Loader2 size={14} style={{ animation: 'spin 0.9s linear infinite', color: 'var(--accent)' }} />
-                    <span>Conectando stream directo sin anuncios...</span>
+              {/* Escenario de Video + Fondo Ambiental Dinámico (Ambient Glow) */}
+              <div className="ambient-stage-wrap" style={{ display: mode === 'video' ? 'block' : 'none' }}>
+                {ambientGlow && videoData?.thumbnail && (
+                  <div className="ambient-glow-layer" aria-hidden="true">
+                    <img src={videoData.thumbnail} alt="" className="ambient-glow-img" />
                   </div>
                 )}
+                <div className="video-stage" style={{ position: 'relative' }}>
+                  <video
+                    ref={videoRef}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    poster={videoData?.thumbnail || undefined}
+                    onTimeUpdate={handleTimeUpdate}
+                    onWaiting={() => setBuffering(true)}
+                    onPlaying={() => {
+                      lastActivePlayAtRef.current = Date.now();
+                      setBuffering(false);
+                      setIsPlaying(true);
+                    }}
+                    onCanPlay={() => setBuffering(false)}
+                    onPlay={() => {
+                      lastActivePlayAtRef.current = Date.now();
+                      setIsPlaying(true);
+                    }}
+                    onPause={() => {
+                      if (!bgHandoffRef.current) setIsPlaying(false);
+                    }}
+                    onEnded={handleMediaEnded}
+                    onError={handleMediaError}
+                  />
+                  {buffering && (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        top: 14,
+                        left: 14,
+                        padding: '6px 12px',
+                        borderRadius: 999,
+                        background: 'rgba(9, 9, 12, 0.82)',
+                        backdropFilter: 'blur(8px)',
+                        color: '#ffffff',
+                        fontSize: '0.76rem',
+                        fontWeight: 700,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 7,
+                        pointerEvents: 'none',
+                      }}
+                    >
+                      <Loader2 size={14} style={{ animation: 'spin 0.9s linear infinite', color: 'var(--accent)' }} />
+                      <span>Conectando stream directo sin anuncios...</span>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Barra táctil de línea de tiempo + -10s / +10s para control preciso en móvil */}
@@ -833,19 +900,27 @@ export default function PlayerView({
                 </div>
               )}
 
-              {/* Escenario de Audio en Segundo Plano */}
+              {/* Escenario de Audio en Segundo Plano + Ambient Glow */}
               {mode === 'audio' && videoData && (
-                <div
-                  style={{
-                    padding: 22,
-                    borderRadius: 22,
-                    background: 'var(--bg-surface)',
-                    border: '1px solid var(--border-subtle)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 16,
-                  }}
-                >
+                <div className="ambient-stage-wrap">
+                  {ambientGlow && videoData.thumbnail && (
+                    <div className="ambient-glow-layer" aria-hidden="true">
+                      <img src={videoData.thumbnail} alt="" className="ambient-glow-img" />
+                    </div>
+                  )}
+                  <div
+                    style={{
+                      padding: 22,
+                      borderRadius: 22,
+                      background: 'var(--bg-glass)',
+                      backdropFilter: 'blur(20px)',
+                      WebkitBackdropFilter: 'blur(20px)',
+                      border: '1px solid var(--border-strong)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 16,
+                    }}
+                  >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
                     {videoData.thumbnail && (
                       <img
@@ -910,6 +985,7 @@ export default function PlayerView({
                       {formatDuration(currentTime)} / {formatDuration(duration || videoData.duration)}
                     </span>
                   </div>
+                  </div>
                 </div>
               )}
 
@@ -944,6 +1020,19 @@ export default function PlayerView({
                     >
                       <Heart size={15} fill={isFavorite ? 'currentColor' : 'none'} />
                       <span>{isFavorite ? 'En Favoritos' : 'Favorito'}</span>
+                    </button>
+
+                    <button
+                      onClick={() => setLyricsOpen((v) => !v)}
+                      className="btn-outline"
+                      style={
+                        lyricsOpen
+                          ? { borderColor: 'var(--accent)', color: 'var(--accent)', background: 'var(--accent-soft)' }
+                          : undefined
+                      }
+                    >
+                      <FileText size={15} />
+                      <span>Letra</span>
                     </button>
 
                     <button
@@ -982,6 +1071,59 @@ export default function PlayerView({
                       <span>Colección</span>
                     </button>
                   </div>
+
+                  {/* Panel de Letras Sincronizadas en Vivo (LRCLIB) */}
+                  {lyricsOpen && (
+                    <div className="lyrics-card">
+                      <div className="chapters-header">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span style={{ fontSize: '0.88rem', fontWeight: 800 }}>Letra sincronizada</span>
+                          {lyricsData?.synced?.length > 0 && (
+                            <span className="badge-new">En vivo</span>
+                          )}
+                        </div>
+                        <button
+                          onClick={() => setLyricsOpen(false)}
+                          style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)' }}
+                        >
+                          Cerrar
+                        </button>
+                      </div>
+
+                      {lyricsLoading ? (
+                        <div style={{ padding: 24, textAlign: 'center', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                          Buscando letra sincronizada...
+                        </div>
+                      ) : lyricsData?.synced?.length > 0 ? (
+                        <div className="lyrics-scroll">
+                          {lyricsData.synced.map((line, i) => {
+                            const isActive = i === activeLyricIdx;
+                            return (
+                              <button
+                                key={`${line.time}-${i}`}
+                                ref={isActive ? activeLyricRef : null}
+                                onClick={() => seekToTime(line.time)}
+                                className={`lyric-line ${isActive ? 'active' : ''}`}
+                              >
+                                {line.text}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : lyricsData?.plain ? (
+                        <div
+                          className="lyrics-scroll"
+                          style={{ whiteSpace: 'pre-line', fontSize: '0.88rem', lineHeight: 1.65, color: 'var(--text-secondary)' }}
+                        >
+                          {lyricsData.plain}
+                        </div>
+                      ) : (
+                        <div style={{ padding: 24, textAlign: 'center', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                          No se encontró letra sincronizada para este video.
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Formulario limpio para Nota con marca de tiempo */}
                   {noteOpen && (
@@ -1415,6 +1557,20 @@ export default function PlayerView({
 
             {/* 3. Aleatorio y Repetir */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Sparkles size={16} style={{ color: 'var(--text-secondary)' }} />
+                  <span style={{ fontSize: '0.88rem', fontWeight: 700 }}>Fondo ambiental (Glow)</span>
+                </div>
+                <button
+                  onClick={() => setAmbientGlow((v) => !v)}
+                  className={`ios-switch ${ambientGlow ? 'on' : ''}`}
+                  aria-pressed={ambientGlow}
+                >
+                  <span className="ios-switch-knob" />
+                </button>
+              </div>
+
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Shuffle size={16} style={{ color: 'var(--text-secondary)' }} />

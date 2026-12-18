@@ -89,6 +89,86 @@ export const api = {
 };
 
 /**
+ * Limpia títulos típicos de YouTube ("Artista - Canción (Official Video)")
+ * y busca letras sincronizadas (.lrc) en LRCLIB (público, gratuito y sin API key).
+ */
+function parseLrcLines(lrcText) {
+  if (!lrcText) return [];
+  const lines = [];
+  const regex = /\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)/;
+  for (const rawLine of String(lrcText).split('\n')) {
+    const match = regex.exec(rawLine.trim());
+    if (!match) continue;
+    const mins = Number(match[1]);
+    const secs = Number(match[2]);
+    const ms = match[3] ? Number(match[3].padEnd(3, '0')) / 1000 : 0;
+    const text = match[4].trim();
+    if (text) {
+      lines.push({ time: mins * 60 + secs + ms, text });
+    }
+  }
+  return lines.sort((a, b) => a.time - b.time);
+}
+
+function cleanSongQuery(title = '', channel = '') {
+  let cleaned = String(title)
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\((?:official|video|audio|letra|lyrics|hd|4k|live|en vivo|lyric|visualizer|remastered|sopot|festival)[^)]*\)/gi, ' ')
+    .replace(/\b(?:official video|video oficial|lyric video|letra|lyrics|audio oficial|hd|4k)\b/gi, ' ')
+    .replace(/\|.*$/, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned.includes('-') && channel) {
+    const cleanCh = String(channel)
+      .replace(/\s*-\s*Topic$/i, '')
+      .replace(/VEVO$/i, '')
+      .replace(/Oficial|Official/gi, '')
+      .trim();
+    if (cleanCh && !cleaned.toLowerCase().includes(cleanCh.toLowerCase())) {
+      cleaned = `${cleanCh} ${cleaned}`;
+    }
+  }
+  return cleaned.trim();
+}
+
+export async function fetchSyncedLyrics(title, channel, durationSec) {
+  const query = cleanSongQuery(title, channel);
+  if (!query) return { synced: [], plain: null };
+
+  try {
+    const res = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(query)}`);
+    if (!res.ok) return { synced: [], plain: null };
+    const list = await res.json();
+    if (!Array.isArray(list) || list.length === 0) return { synced: [], plain: null };
+
+    // Elegir el resultado con letras sincronizadas más cercano a la duración real del video
+    const scored = [...list].sort((a, b) => {
+      const aHasSync = a.syncedLyrics ? 1 : 0;
+      const bHasSync = b.syncedLyrics ? 1 : 0;
+      if (bHasSync !== aHasSync) return bHasSync - aHasSync;
+      if (durationSec) {
+        const aDiff = Math.abs((a.duration || 0) - durationSec);
+        const bDiff = Math.abs((b.duration || 0) - durationSec);
+        return aDiff - bDiff;
+      }
+      return 0;
+    });
+
+    const best = scored[0];
+    const synced = parseLrcLines(best?.syncedLyrics);
+    return {
+      synced,
+      plain: best?.plainLyrics || null,
+      trackName: best?.trackName || null,
+      artistName: best?.artistName || null,
+    };
+  } catch {
+    return { synced: [], plain: null };
+  }
+}
+
+/**
  * Consulta segmentos de patrocinadores e intros en SponsorBlock público.
  */
 export async function fetchSponsorSegments(videoId) {
