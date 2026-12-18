@@ -29,10 +29,14 @@ const ENGINE_STATE_FILE = path.join(DATA_DIR, 'engine-state.json');
 function readEngineState() {
   try {
     if (fs.existsSync(ENGINE_STATE_FILE)) {
-      return JSON.parse(fs.readFileSync(ENGINE_STATE_FILE, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(ENGINE_STATE_FILE, 'utf8'));
+      if (!parsed.autoUpdateSchedule) {
+        parsed.autoUpdateSchedule = parsed.weeklyAutoUpdate === false ? 'off' : 'weekly';
+      }
+      return parsed;
     }
   } catch {}
-  return { weeklyAutoUpdate: true, lastAutoUpdate: null };
+  return { autoUpdateSchedule: 'weekly', lastAutoUpdate: null };
 }
 
 function writeEngineState(nextState) {
@@ -73,20 +77,27 @@ app.get('/api/health', async (_req, res) => {
     memoryMb,
     cachedVideos,
     ffmpegAvailable,
-    weeklyAutoUpdate: engineState.weeklyAutoUpdate !== false,
+    autoUpdateSchedule: engineState.autoUpdateSchedule || 'weekly',
+    weeklyAutoUpdate: engineState.autoUpdateSchedule !== 'off',
     lastAutoUpdate: engineState.lastAutoUpdate || null,
   });
 });
 
 /**
  * 1b. POST /api/auto-update
- * Activa o desactiva la auto-actualización semanal de yt-dlp (domingos 4:00 AM).
+ * Configura la frecuencia de auto-actualización de yt-dlp ('off' | 'daily' | 'weekly') a las 4:00 AM.
  */
 app.post('/api/auto-update', (req, res) => {
-  const enabled = Boolean(req.body?.enabled);
-  engineState = { ...engineState, weeklyAutoUpdate: enabled };
+  const raw = req.body?.schedule;
+  let schedule = 'weekly';
+  if (raw === 'off' || raw === 'daily' || raw === 'weekly') {
+    schedule = raw;
+  } else if (typeof req.body?.enabled === 'boolean') {
+    schedule = req.body.enabled ? 'weekly' : 'off';
+  }
+  engineState = { ...engineState, autoUpdateSchedule: schedule };
   writeEngineState(engineState);
-  res.json({ status: 'ok', weeklyAutoUpdate: enabled });
+  res.json({ status: 'ok', autoUpdateSchedule: schedule });
 });
 
 /**
@@ -604,19 +615,28 @@ const server = app.listen(PORT, HOST, () => {
   console.log(`[VidHub Backend] Escuchando en http://${HOST}:${PORT}`);
 });
 
-// Auto-actualización semanal silenciosa de yt-dlp (Domingos 4:00 AM)
-const WEEKLY_CHECK_MS = 30 * 60 * 1000; // Revisar cada 30 minutos
+// Auto-actualización programada silenciosa de yt-dlp (Diaria o Semanal a las 4:00 AM)
+const AUTO_CHECK_MS = 30 * 60 * 1000; // Revisar cada 30 minutos
+const TWENTY_HOURS_MS = 20 * 60 * 60 * 1000;
 const SIX_DAYS_MS = 6 * 24 * 60 * 60 * 1000;
 
-const weeklyTimer = setInterval(async () => {
-  if (engineState.weeklyAutoUpdate === false || isUpdatingEngine) return;
-  const now = new Date();
-  const isSunday4AM = now.getDay() === 0 && now.getHours() === 4;
-  const lastRun = engineState.lastAutoUpdate ? Number(engineState.lastAutoUpdate) : 0;
+const autoUpdateTimer = setInterval(async () => {
+  const schedule = engineState.autoUpdateSchedule || 'weekly';
+  if (schedule === 'off' || isUpdatingEngine) return;
 
-  if (isSunday4AM && Date.now() - lastRun > SIX_DAYS_MS) {
+  const now = new Date();
+  if (now.getHours() !== 4) return;
+
+  const lastRun = engineState.lastAutoUpdate ? Number(engineState.lastAutoUpdate) : 0;
+  const elapsed = Date.now() - lastRun;
+  const shouldRun =
+    schedule === 'daily'
+      ? elapsed > TWENTY_HOURS_MS
+      : now.getDay() === 0 && elapsed > SIX_DAYS_MS;
+
+  if (shouldRun) {
     isUpdatingEngine = true;
-    console.log('[VidHub Auto-Update] Iniciando actualización semanal de yt-dlp...');
+    console.log(`[VidHub Auto-Update] Iniciando actualización (${schedule}) de yt-dlp...`);
     try {
       const res = await updateYtdlpEngine();
       engineState = { ...engineState, lastAutoUpdate: Date.now() };
@@ -628,8 +648,8 @@ const weeklyTimer = setInterval(async () => {
       isUpdatingEngine = false;
     }
   }
-}, WEEKLY_CHECK_MS);
-weeklyTimer.unref();
+}, AUTO_CHECK_MS);
+autoUpdateTimer.unref();
 
 // Cierre limpio en Termux (Ctrl+C / kill) y prevención de caídas silenciosas 24/7
 function shutdown(signal) {

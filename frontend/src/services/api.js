@@ -43,13 +43,13 @@ export const api = {
   clearCache: (baseUrl) => requestJson('/api/cache/clear', { method: 'POST' }, baseUrl),
   getVideo: (id, baseUrl) => requestJson(`/api/video/${encodeURIComponent(id)}`, {}, baseUrl),
   updateEngine: (baseUrl) => requestJson('/api/update-engine', { method: 'POST' }, baseUrl),
-  setWeeklyAutoUpdate: (enabled, baseUrl) =>
+  setAutoUpdateSchedule: (schedule, baseUrl) =>
     requestJson(
       '/api/auto-update',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled }),
+        body: JSON.stringify({ schedule }),
       },
       baseUrl
     ),

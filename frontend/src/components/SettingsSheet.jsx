@@ -25,7 +25,7 @@ export default function SettingsSheet({
   onUpdateEngine,
   updatingEngine,
   onClearCache,
-  onToggleWeeklyAutoUpdate,
+  onChangeAutoUpdateSchedule,
   sponsorBlock,
   onToggleSponsorBlock,
   sleepMinutes,
@@ -189,31 +189,38 @@ export default function SettingsSheet({
           </div>
         </div>
 
-        {/* Auto-actualización semanal de yt-dlp */}
+        {/* Auto-actualización de yt-dlp (Off / Diaria / Semanal) */}
         <div
           style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
             paddingBottom: 18,
             marginBottom: 18,
             borderBottom: '1px solid var(--border-subtle)',
           }}
         >
-          <div>
-            <div style={{ fontSize: '0.93rem', fontWeight: 700 }}>Auto-actualización semanal</div>
-            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-              Actualiza yt-dlp cada domingo 4:00 AM en tu Xiaomi
-            </div>
+          <div style={{ fontSize: '0.93rem', fontWeight: 700 }}>Auto-actualización de yt-dlp</div>
+          <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2, marginBottom: 11 }}>
+            Se ejecuta en segundo plano a las 4:00 AM en tu Xiaomi
           </div>
-          <button
-            onClick={() => onToggleWeeklyAutoUpdate(!(health?.weeklyAutoUpdate !== false))}
-            className={`ios-switch ${health?.weeklyAutoUpdate !== false ? 'on' : ''}`}
-            aria-pressed={health?.weeklyAutoUpdate !== false}
-          >
-            <span className="ios-switch-knob" />
-          </button>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+            {[
+              { id: 'off', label: 'Off' },
+              { id: 'daily', label: 'Diaria' },
+              { id: 'weekly', label: 'Semanal' },
+            ].map((opt) => {
+              const current = health?.autoUpdateSchedule || 'weekly';
+              const active = current === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  onClick={() => onChangeAutoUpdateSchedule(opt.id)}
+                  className={`filter-pill ${active ? 'active' : ''}`}
+                  style={{ borderRadius: 14, padding: '10px 6px', textAlign: 'center' }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* SponsorBlock automático */}

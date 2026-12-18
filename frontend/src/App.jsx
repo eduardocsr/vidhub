@@ -921,11 +921,17 @@ export default function App() {
     }
   };
 
-  const handleToggleWeeklyAutoUpdate = async (enabled) => {
+  const handleChangeAutoUpdateSchedule = async (schedule) => {
     try {
-      await api.setWeeklyAutoUpdate(enabled, serverUrl);
+      await api.setAutoUpdateSchedule(schedule, serverUrl);
       await checkBackendHealth(serverUrl);
-      showToast(enabled ? 'Auto-actualización semanal activada (domingos 4 AM)' : 'Auto-actualización semanal desactivada');
+      const label =
+        schedule === 'daily'
+          ? 'Auto-actualización diaria activada (4:00 AM)'
+          : schedule === 'weekly'
+            ? 'Auto-actualización semanal activada (domingos 4:00 AM)'
+            : 'Auto-actualización desactivada';
+      showToast(label);
     } catch {
       showToast('No se pudo actualizar la configuración del servidor');
     }
@@ -1252,7 +1258,7 @@ export default function App() {
         onUpdateEngine={handleUpdateEngine}
         updatingEngine={updatingEngine}
         onClearCache={handleClearCache}
-        onToggleWeeklyAutoUpdate={handleToggleWeeklyAutoUpdate}
+        onChangeAutoUpdateSchedule={handleChangeAutoUpdateSchedule}
         sponsorBlock={sponsorBlock}
         onToggleSponsorBlock={() => {
           setSponsorBlock((v) => {
