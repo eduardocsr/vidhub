@@ -25,6 +25,7 @@ export default function SettingsSheet({
   onUpdateEngine,
   updatingEngine,
   onClearCache,
+  onToggleWeeklyAutoUpdate,
   sponsorBlock,
   onToggleSponsorBlock,
   sleepMinutes,
@@ -122,6 +123,15 @@ export default function SettingsSheet({
             </div>
           )}
 
+          {isConnected && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.78rem' }}>
+              <span style={{ color: 'var(--text-secondary)' }}>Motor HD (FFmpeg 720p/1080p)</span>
+              <strong style={{ color: health.ffmpegAvailable ? 'var(--success)' : 'var(--text-muted)' }}>
+                {health.ffmpegAvailable ? 'Activo (-c copy)' : 'Instalar: pkg install ffmpeg'}
+              </strong>
+            </div>
+          )}
+
           <div>
             <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: 7 }}>
               URL del servidor (Wi-Fi / Tailscale)
@@ -177,6 +187,33 @@ export default function SettingsSheet({
               <span>Caché</span>
             </button>
           </div>
+        </div>
+
+        {/* Auto-actualización semanal de yt-dlp */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            paddingBottom: 18,
+            marginBottom: 18,
+            borderBottom: '1px solid var(--border-subtle)',
+          }}
+        >
+          <div>
+            <div style={{ fontSize: '0.93rem', fontWeight: 700 }}>Auto-actualización semanal</div>
+            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2 }}>
+              Actualiza yt-dlp cada domingo 4:00 AM en tu Xiaomi
+            </div>
+          </div>
+          <button
+            onClick={() => onToggleWeeklyAutoUpdate(!(health?.weeklyAutoUpdate !== false))}
+            className={`ios-switch ${health?.weeklyAutoUpdate !== false ? 'on' : ''}`}
+            aria-pressed={health?.weeklyAutoUpdate !== false}
+          >
+            <span className="ios-switch-knob" />
+          </button>
         </div>
 
         {/* SponsorBlock automático */}

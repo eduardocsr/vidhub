@@ -43,6 +43,16 @@ export const api = {
   clearCache: (baseUrl) => requestJson('/api/cache/clear', { method: 'POST' }, baseUrl),
   getVideo: (id, baseUrl) => requestJson(`/api/video/${encodeURIComponent(id)}`, {}, baseUrl),
   updateEngine: (baseUrl) => requestJson('/api/update-engine', { method: 'POST' }, baseUrl),
+  setWeeklyAutoUpdate: (enabled, baseUrl) =>
+    requestJson(
+      '/api/auto-update',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      },
+      baseUrl
+    ),
   prefetch: (ids, baseUrl) =>
     requestJson(
       '/api/prefetch',
@@ -64,8 +74,16 @@ export const api = {
       },
       baseUrl
     ),
-  getStreamUrl: (id, type = 'video', baseUrl = getDefaultServerUrl()) =>
-    `${baseUrl}/api/stream/${encodeURIComponent(id)}?type=${encodeURIComponent(type)}`,
+  getStreamUrl: (id, type = 'video', baseUrl = getDefaultServerUrl(), { quality = '360', start = 0 } = {}) => {
+    const params = new URLSearchParams({ type });
+    if (type === 'video' && quality && quality !== '360') {
+      params.set('quality', String(quality));
+    }
+    if (start > 0) {
+      params.set('start', String(Math.floor(start)));
+    }
+    return `${baseUrl}/api/stream/${encodeURIComponent(id)}?${params.toString()}`;
+  },
   getDownloadUrl: (id, type = 'audio', baseUrl = getDefaultServerUrl()) =>
     `${baseUrl}/api/download/${encodeURIComponent(id)}?type=${encodeURIComponent(type)}`,
 };

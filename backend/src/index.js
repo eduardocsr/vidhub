@@ -1,10 +1,12 @@
 const path = require('path');
 const fs = require('fs');
 const { once } = require('events');
+const { spawn } = require('child_process');
 const express = require('express');
 const cors = require('cors');
 const {
   getYtdlpVersion,
+  checkFfmpegAvailable,
   searchVideos,
   getChannelVideos,
   getPlaylistVideos,
@@ -22,6 +24,25 @@ const PORT = Number(process.env.PORT) || 3001;
 const HOST = process.env.HOST || '0.0.0.0';
 const DATA_DIR = path.join(__dirname, '../data');
 const LIBRARY_FILE = path.join(DATA_DIR, 'library.json');
+const ENGINE_STATE_FILE = path.join(DATA_DIR, 'engine-state.json');
+
+function readEngineState() {
+  try {
+    if (fs.existsSync(ENGINE_STATE_FILE)) {
+      return JSON.parse(fs.readFileSync(ENGINE_STATE_FILE, 'utf8'));
+    }
+  } catch {}
+  return { weeklyAutoUpdate: true, lastAutoUpdate: null };
+}
+
+function writeEngineState(nextState) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(ENGINE_STATE_FILE, JSON.stringify(nextState, null, 2), 'utf8');
+  } catch {}
+}
+
+let engineState = readEngineState();
 
 // Permitir cualquier origen (desarrollo local y red privada Tailscale)
 app.use(cors({ origin: '*' }));
@@ -43,6 +64,7 @@ app.get('/api/health', async (_req, res) => {
 
   const { cachedVideos } = getCacheStats();
   const memoryMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+  const ffmpegAvailable = await checkFfmpegAvailable();
 
   res.json({
     status: 'ok',
@@ -50,7 +72,21 @@ app.get('/api/health', async (_req, res) => {
     uptime: Math.floor(process.uptime()),
     memoryMb,
     cachedVideos,
+    ffmpegAvailable,
+    weeklyAutoUpdate: engineState.weeklyAutoUpdate !== false,
+    lastAutoUpdate: engineState.lastAutoUpdate || null,
   });
+});
+
+/**
+ * 1b. POST /api/auto-update
+ * Activa o desactiva la auto-actualización semanal de yt-dlp (domingos 4:00 AM).
+ */
+app.post('/api/auto-update', (req, res) => {
+  const enabled = Boolean(req.body?.enabled);
+  engineState = { ...engineState, weeklyAutoUpdate: enabled };
+  writeEngineState(engineState);
+  res.json({ status: 'ok', weeklyAutoUpdate: enabled });
 });
 
 /**
@@ -230,18 +266,129 @@ async function openRangeWithRetry(id, mode, rangeValue, signal, state) {
   return { upstream };
 }
 
+function formatFfmpegHeaders(headersObj) {
+  const h = headersObj && typeof headersObj === 'object' ? headersObj : { 'User-Agent': 'Mozilla/5.0' };
+  return Object.entries(h)
+    .filter(([, v]) => v !== undefined && v !== null)
+    .map(([k, v]) => `${k}: ${v}`)
+    .join('\r\n') + '\r\n';
+}
+
 /**
- * 6. GET /api/stream/:id?type=video|audio
- * Reproducción con soporte completo para adelantar y retroceder (206 por bloques).
+ * Remuxing al vuelo en 720p / 1080p usando ffmpeg -c copy (sin recodificar, mínimo CPU en Termux).
+ */
+async function streamHdWithFfmpeg(req, res, next, quality) {
+  let aborted = false;
+  let ffProc = null;
+  res.on('close', () => {
+    aborted = true;
+    if (ffProc && !ffProc.killed) {
+      try { ffProc.kill('SIGKILL'); } catch {}
+    }
+  });
+
+  try {
+    const startSec = Math.max(0, Number(req.query.start) || 0);
+    const video = await getVideoDetails(req.params.id, { skipCache: false });
+    const hdVideo =
+      quality === '1080'
+        ? (video.streams?.video1080 || video.streams?.video720)
+        : (video.streams?.video720 || video.streams?.video1080);
+    const audio = video.streams?.audioOnly;
+
+    if (!hdVideo?.url || !audio?.url) {
+      return false; // Indicar fallback automático a 360p progresivo
+    }
+
+    const latestAvailableAt = Math.max(hdVideo.availableAt || 0, audio.availableAt || 0);
+    if (latestAvailableAt > 0) {
+      const waitMs = latestAvailableAt * 1000 - Date.now() + 300;
+      if (waitMs > 0 && waitMs < 15000 && !aborted) {
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+    }
+    if (aborted) return true;
+
+    const vHeaders = formatFfmpegHeaders(hdVideo.httpHeaders);
+    const aHeaders = formatFfmpegHeaders(audio.httpHeaders);
+
+    const ffArgs = [
+      '-hide_banner',
+      '-loglevel', 'error',
+      '-reconnect', '1',
+      '-reconnect_streamed', '1',
+      '-reconnect_delay_max', '3',
+      ...(startSec > 0 ? ['-ss', String(startSec)] : []),
+      '-headers', vHeaders,
+      '-i', hdVideo.url,
+      '-reconnect', '1',
+      '-reconnect_streamed', '1',
+      '-reconnect_delay_max', '3',
+      ...(startSec > 0 ? ['-ss', String(startSec)] : []),
+      '-headers', aHeaders,
+      '-i', audio.url,
+      '-map', '0:v:0',
+      '-map', '1:a:0',
+      '-c', 'copy',
+      '-f', 'mp4',
+      '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+      'pipe:1',
+    ];
+
+    res.status(200);
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Cache-Control', 'no-store');
+
+    ffProc = spawn('ffmpeg', ffArgs, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    ffProc.stdout.pipe(res);
+
+    ffProc.stderr.on('data', (chunk) => {
+      const msg = chunk.toString().trim();
+      if (msg && !aborted) console.error('[VidHub ffmpeg]:', msg);
+    });
+
+    ffProc.on('error', (err) => {
+      if (!aborted && !res.headersSent) next(err);
+      else if (!res.writableEnded) res.end();
+    });
+
+    ffProc.on('close', () => {
+      if (!res.writableEnded) res.end();
+    });
+
+    return true;
+  } catch (err) {
+    if (!aborted && !res.headersSent) next(err);
+    return true;
+  }
+}
+
+/**
+ * 6. GET /api/stream/:id?type=video|audio&quality=360|720|1080&start=segundos
+ * Reproducción con soporte completo para adelantar/retroceder (206 por bloques) y HD 720p/1080p con ffmpeg -c copy.
  */
 app.get('/api/stream/:id', async (req, res, next) => {
+  const mode = req.query.type === 'audio' ? 'audio' : 'video';
+  const quality = String(req.query.quality || '360');
+
+  if (mode === 'video' && (quality === '720' || quality === '1080') && req.method !== 'HEAD') {
+    const hasFf = await checkFfmpegAvailable();
+    if (hasFf) {
+      const handled = await streamHdWithFfmpeg(req, res, next, quality);
+      if (handled) return;
+    }
+  }
+
   const controller = new AbortController();
   res.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
 
   try {
-    const mode = req.query.type === 'audio' ? 'audio' : 'video';
     const parsed = parseRangeHeader(req.headers.range);
 
     let upstreamRange;
@@ -456,6 +603,33 @@ app.use((err, _req, res, _next) => {
 const server = app.listen(PORT, HOST, () => {
   console.log(`[VidHub Backend] Escuchando en http://${HOST}:${PORT}`);
 });
+
+// Auto-actualización semanal silenciosa de yt-dlp (Domingos 4:00 AM)
+const WEEKLY_CHECK_MS = 30 * 60 * 1000; // Revisar cada 30 minutos
+const SIX_DAYS_MS = 6 * 24 * 60 * 60 * 1000;
+
+const weeklyTimer = setInterval(async () => {
+  if (engineState.weeklyAutoUpdate === false || isUpdatingEngine) return;
+  const now = new Date();
+  const isSunday4AM = now.getDay() === 0 && now.getHours() === 4;
+  const lastRun = engineState.lastAutoUpdate ? Number(engineState.lastAutoUpdate) : 0;
+
+  if (isSunday4AM && Date.now() - lastRun > SIX_DAYS_MS) {
+    isUpdatingEngine = true;
+    console.log('[VidHub Auto-Update] Iniciando actualización semanal de yt-dlp...');
+    try {
+      const res = await updateYtdlpEngine();
+      engineState = { ...engineState, lastAutoUpdate: Date.now() };
+      writeEngineState(engineState);
+      console.log(`[VidHub Auto-Update] yt-dlp actualizado a ${res.version}`);
+    } catch (err) {
+      console.error('[VidHub Auto-Update] Error actualizando yt-dlp:', err.message);
+    } finally {
+      isUpdatingEngine = false;
+    }
+  }
+}, WEEKLY_CHECK_MS);
+weeklyTimer.unref();
 
 // Cierre limpio en Termux (Ctrl+C / kill) y prevención de caídas silenciosas 24/7
 function shutdown(signal) {

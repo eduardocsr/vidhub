@@ -322,6 +322,49 @@ function pickBestStreams(formats = []) {
     .sort((a, b) => (b.height || 0) - (a.height || 0))[0];
   const hlsManifestUrl = hlsFormat ? hlsFormat.manifest_url : null;
 
+  // 4. Streams solo-video H.264 MP4 para remuxing HD al vuelo con ffmpeg -c copy (720p y 1080p)
+  const pickVideoOnly = (maxHeight) => {
+    const candidates = usable
+      .filter(
+        (f) =>
+          isDirectHttp(f) &&
+          f.vcodec &&
+          f.vcodec !== 'none' &&
+          (!f.acodec || f.acodec === 'none') &&
+          (f.height || 0) <= maxHeight &&
+          (f.height || 0) >= Math.min(480, maxHeight)
+      )
+      .sort((a, b) => {
+        // Priorizar H.264 (avc1) + MP4 porque ffmpeg -c copy en fragmented MP4 funciona en el 100% de navegadores
+        const aAvc = String(a.vcodec || '').startsWith('avc1') && a.ext === 'mp4' ? 1 : 0;
+        const bAvc = String(b.vcodec || '').startsWith('avc1') && b.ext === 'mp4' ? 1 : 0;
+        if (bAvc !== aAvc) return bAvc - aAvc;
+
+        const heightDiff = (b.height || 0) - (a.height || 0);
+        if (heightDiff !== 0) return heightDiff;
+
+        return (b.tbr || 0) - (a.tbr || 0);
+      });
+
+    const best = candidates[0];
+    if (!best) return null;
+    return {
+      url: best.url,
+      formatId: best.format_id || null,
+      ext: best.ext || null,
+      height: best.height || null,
+      width: best.width || null,
+      fps: best.fps || null,
+      vcodec: best.vcodec || null,
+      protocol: best.protocol || null,
+      availableAt: best.available_at || null,
+      httpHeaders: best.http_headers || null,
+    };
+  };
+
+  const video720 = pickVideoOnly(720);
+  const video1080 = pickVideoOnly(1080);
+
   const bestVideo = combinedFormats[0] || null;
   const bestAudio = audioOnlyFormats[0] || bestVideo || null;
 
@@ -368,6 +411,8 @@ function pickBestStreams(formats = []) {
           httpHeaders: bestAudio.http_headers || null,
         }
       : null,
+    video720,
+    video1080,
     hlsManifestUrl,
   };
 }
@@ -436,6 +481,8 @@ async function getVideoDetails(videoId, { skipCache = false } = {}) {
       streams: {
         videoWithAudio: streams.video,
         audioOnly: streams.audio,
+        video720: streams.video720,
+        video1080: streams.video1080,
         hlsManifestUrl: streams.hlsManifestUrl,
       },
       videoUrl: streams.video ? streams.video.url : fallbackDirectUrl,
@@ -563,8 +610,21 @@ async function updateYtdlpEngine() {
   };
 }
 
+let cachedFfmpegAvailable = null;
+async function checkFfmpegAvailable() {
+  if (cachedFfmpegAvailable !== null) return cachedFfmpegAvailable;
+  try {
+    await runCommand('ffmpeg', ['-version'], 5000);
+    cachedFfmpegAvailable = true;
+  } catch {
+    cachedFfmpegAvailable = false;
+  }
+  return cachedFfmpegAvailable;
+}
+
 module.exports = {
   getYtdlpVersion,
+  checkFfmpegAvailable,
   searchVideos,
   getChannelVideos,
   getPlaylistVideos,

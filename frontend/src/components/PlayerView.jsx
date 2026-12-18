@@ -62,6 +62,9 @@ export default function PlayerView({
   onToggleShuffle,
   playbackRate = 1,
   onCyclePlaybackRate,
+  videoQuality = '360',
+  onCycleVideoQuality,
+  ffmpegAvailable = false,
   onPlayNext,
   onPlayPrev,
   hasNext = false,
@@ -80,6 +83,7 @@ export default function PlayerView({
   const isPlayingRef = useRef(false);
   const lastActivePlayAtRef = useRef(0);
   const audioUnlockedRef = useRef(false);
+  const hdOffsetRef = useRef(0);
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [buffering, setBuffering] = useState(false);
@@ -301,12 +305,22 @@ export default function PlayerView({
           videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
         });
       } else {
-        const streamSrc = offlineSrc || api.getStreamUrl(videoData.id, 'video', serverUrl);
+        const isHdRemux = !offlineSrc && ffmpegAvailable && (videoQuality === '720' || videoQuality === '1080');
+        const startAt = isHdRemux ? Math.floor(resumeAt) : 0;
+        hdOffsetRef.current = startAt;
+
+        const streamSrc =
+          offlineSrc ||
+          api.getStreamUrl(videoData.id, 'video', serverUrl, {
+            quality: isHdRemux ? videoQuality : '360',
+            start: startAt,
+          });
         videoEl.src = streamSrc;
         const onLoaded = () => {
-          if (resumeAt > 0) {
+          if (!isHdRemux && resumeAt > 0) {
             try { videoEl.currentTime = resumeAt; } catch {}
           }
+          videoEl.playbackRate = playbackRate;
           setBuffering(false);
         };
         videoEl.addEventListener('loadedmetadata', onLoaded, { once: true });
@@ -327,7 +341,7 @@ export default function PlayerView({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [videoData?.id, videoData?.offlineBlobUrl, mode, serverUrl]);
+  }, [videoData?.id, videoData?.offlineBlobUrl, mode, serverUrl, videoQuality, ffmpegAvailable]);
 
   // Integración Media Session API (Controles en pantalla bloqueada en Android / iOS / Windows)
   useEffect(() => {
@@ -414,10 +428,45 @@ export default function PlayerView({
     showToast('No se pudo reproducir este video. Prueba con otro o actualiza el motor.');
   };
 
+  const seekToTime = (targetSec) => {
+    const safeSec = Math.max(0, Math.floor(Number(targetSec) || 0));
+    const el = activeMediaEl();
+    if (!el || !videoData?.id) return;
+
+    const isHdRemux =
+      mode === 'video' &&
+      !bgHandoffRef.current &&
+      !videoData.offlineBlobUrl &&
+      ffmpegAvailable &&
+      (videoQuality === '720' || videoQuality === '1080');
+
+    if (isHdRemux) {
+      hdOffsetRef.current = safeSec;
+      savedTimeRef.current = safeSec;
+      setCurrentTime(safeSec);
+      setBuffering(true);
+      el.src = api.getStreamUrl(videoData.id, 'video', serverUrl, {
+        quality: videoQuality,
+        start: safeSec,
+      });
+      el.play().then(() => setIsPlaying(true)).catch(() => {});
+    } else {
+      try { el.currentTime = safeSec; } catch {}
+      savedTimeRef.current = safeSec;
+      setCurrentTime(safeSec);
+    }
+  };
+
   const handleTimeUpdate = (e) => {
     const el = e.currentTarget;
-    const t = el.currentTime || 0;
-    const d = el.duration || videoData?.duration || 0;
+    const isHdRemux =
+      mode === 'video' &&
+      !bgHandoffRef.current &&
+      !videoData?.offlineBlobUrl &&
+      ffmpegAvailable &&
+      (videoQuality === '720' || videoQuality === '1080');
+    const t = (el.currentTime || 0) + (isHdRemux ? hdOffsetRef.current : 0);
+    const d = videoData?.duration || (Number.isFinite(el.duration) ? el.duration : 0) || 0;
 
     savedTimeRef.current = t;
     if (!el.paused) {
@@ -437,7 +486,7 @@ export default function PlayerView({
       for (const seg of sponsorSegments) {
         if (t >= seg.start && t < seg.end - 0.4 && Math.abs(lastSkippedRef.current - seg.start) > 2) {
           lastSkippedRef.current = seg.start;
-          el.currentTime = seg.end;
+          seekToTime(seg.end);
           showToast('Segmento patrocinado saltado · SponsorBlock');
           break;
         }
@@ -606,6 +655,20 @@ export default function PlayerView({
                     <Gauge size={14} />
                     <span>{playbackRate}x</span>
                   </button>
+                  {mode === 'video' && (
+                    <button
+                      onClick={onCycleVideoQuality}
+                      className={`btn-outline tabular ${videoQuality !== '360' && ffmpegAvailable ? 'active' : ''}`}
+                      style={{ padding: '8px 11px', fontSize: '0.76rem' }}
+                      title={
+                        ffmpegAvailable
+                          ? 'Cambiar calidad (360p / 720p / 1080p)'
+                          : 'Instala ffmpeg en Termux (pkg install ffmpeg) para 720p/1080p'
+                      }
+                    >
+                      <span>{ffmpegAvailable ? `${videoQuality}p` : '360p'}</span>
+                    </button>
+                  )}
                   <button onClick={triggerPictureInPicture} className="btn-outline" style={{ padding: '8px 13px' }}>
                     <PictureInPicture2 size={15} />
                     <span><span className="hide-mobile-text">Ventana </span>Flotante</span>
@@ -730,14 +793,7 @@ export default function PlayerView({
                   }}
                 >
                   <button
-                    onClick={() => {
-                      const el = activeMediaEl();
-                      if (el) {
-                        const next = Math.max(0, (el.currentTime || 0) - 10);
-                        el.currentTime = next;
-                        setCurrentTime(next);
-                      }
-                    }}
+                    onClick={() => seekToTime(Math.max(0, currentTime - 10))}
                     className="icon-action-btn"
                     style={{ width: 32, height: 32 }}
                     title="Retroceder 10 segundos"
@@ -761,23 +817,17 @@ export default function PlayerView({
                     }}
                     onMouseUp={(e) => {
                       const val = Number(e.currentTarget.value);
-                      const el = activeMediaEl();
-                      if (el) el.currentTime = val;
-                      setCurrentTime(val);
+                      seekToTime(val);
                       setSeekingTime(null);
                     }}
                     onTouchEnd={(e) => {
                       const val = Number(e.currentTarget.value);
-                      const el = activeMediaEl();
-                      if (el) el.currentTime = val;
-                      setCurrentTime(val);
+                      seekToTime(val);
                       setSeekingTime(null);
                     }}
                     onKeyUp={(e) => {
                       const val = Number(e.currentTarget.value);
-                      const el = activeMediaEl();
-                      if (el) el.currentTime = val;
-                      setCurrentTime(val);
+                      seekToTime(val);
                       setSeekingTime(null);
                     }}
                     style={{ flex: 1, accentColor: 'var(--accent)', height: 24, cursor: 'pointer' }}
@@ -790,13 +840,8 @@ export default function PlayerView({
 
                   <button
                     onClick={() => {
-                      const el = activeMediaEl();
-                      if (el) {
-                        const maxD = el.duration || duration || videoData.duration || Infinity;
-                        const next = Math.min(maxD, (el.currentTime || 0) + 10);
-                        el.currentTime = next;
-                        setCurrentTime(next);
-                      }
+                      const maxD = duration || videoData.duration || Infinity;
+                      seekToTime(Math.min(maxD, currentTime + 10));
                     }}
                     className="icon-action-btn"
                     style={{ width: 32, height: 32 }}
@@ -1130,10 +1175,7 @@ export default function PlayerView({
                             return (
                               <button
                                 key={`${ch.startTime}-${idx}`}
-                                onClick={() => {
-                                  const el = activeMediaEl();
-                                  if (el) el.currentTime = Number(ch.startTime || 0);
-                                }}
+                                onClick={() => seekToTime(Number(ch.startTime || 0))}
                                 className={`chapter-row ${isCurrent ? 'active' : ''}`}
                               >
                                 <span className="chapter-time-pill tabular">

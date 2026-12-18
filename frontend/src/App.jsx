@@ -27,6 +27,7 @@ const BASE_HOME_FILTERS = [
 ];
 
 const PLAYBACK_RATES = [1, 1.25, 1.5, 2, 0.75];
+const VIDEO_QUALITIES = ['360', '720', '1080'];
 
 function capitalizePill(text) {
   const s = String(text || '').trim();
@@ -78,6 +79,7 @@ export default function App() {
   const [shuffleEnabled, setShuffleEnabled] = useState(() => readLocal('vidhub_shuffle', false));
   const [repeatMode, setRepeatMode] = useState(() => localStorage.getItem('vidhub_repeat') || 'off');
   const [playbackRate, setPlaybackRate] = useState(() => Number(localStorage.getItem('vidhub_rate')) || 1);
+  const [videoQuality, setVideoQuality] = useState(() => localStorage.getItem('vidhub_quality') || '360');
   const [pinCode, setPinCode] = useState(() => localStorage.getItem('vidhub_pin') || '');
   const [pinUnlocked, setPinUnlocked] = useState(() => sessionStorage.getItem('vidhub_pin_ok') === '1');
   const [offlineItems, setOfflineItems] = useState([]);
@@ -139,6 +141,7 @@ export default function App() {
   useEffect(() => { localStorage.setItem('vidhub_shuffle', JSON.stringify(shuffleEnabled)); }, [shuffleEnabled]);
   useEffect(() => { localStorage.setItem('vidhub_repeat', repeatMode); }, [repeatMode]);
   useEffect(() => { localStorage.setItem('vidhub_rate', String(playbackRate)); }, [playbackRate]);
+  useEffect(() => { localStorage.setItem('vidhub_quality', videoQuality); }, [videoQuality]);
   useEffect(() => { localStorage.setItem('vidhub_pin', pinCode); }, [pinCode]);
 
   // Sincronización bidireccional de Biblioteca con el servidor (PC <-> Celular por Tailscale)
@@ -918,6 +921,16 @@ export default function App() {
     }
   };
 
+  const handleToggleWeeklyAutoUpdate = async (enabled) => {
+    try {
+      await api.setWeeklyAutoUpdate(enabled, serverUrl);
+      await checkBackendHealth(serverUrl);
+      showToast(enabled ? 'Auto-actualización semanal activada (domingos 4 AM)' : 'Auto-actualización semanal desactivada');
+    } catch {
+      showToast('No se pudo actualizar la configuración del servidor');
+    }
+  };
+
   const handleUpdateEngine = async () => {
     setUpdatingEngine(true);
     try {
@@ -1046,6 +1059,24 @@ export default function App() {
             const next = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length];
             setPlaybackRate(next);
             showToast(`Velocidad ${next}x`);
+          }}
+          videoQuality={videoQuality}
+          ffmpegAvailable={Boolean(health?.ffmpegAvailable)}
+          onCycleVideoQuality={() => {
+            if (!health?.ffmpegAvailable) {
+              showToast('Instala ffmpeg en Termux (pkg install ffmpeg -y) para activar 720p y 1080p');
+              return;
+            }
+            const idx = VIDEO_QUALITIES.indexOf(videoQuality);
+            const next = VIDEO_QUALITIES[(idx + 1) % VIDEO_QUALITIES.length];
+            setVideoQuality(next);
+            showToast(
+              next === '1080'
+                ? 'Calidad 1080p Full HD (ffmpeg -c copy)'
+                : next === '720'
+                  ? 'Calidad 720p HD (ffmpeg -c copy)'
+                  : 'Calidad 360p (ahorro de datos)'
+            );
           }}
           onPlayNext={handlePlayNext}
           onPlayPrev={handlePlayPrev}
@@ -1221,6 +1252,7 @@ export default function App() {
         onUpdateEngine={handleUpdateEngine}
         updatingEngine={updatingEngine}
         onClearCache={handleClearCache}
+        onToggleWeeklyAutoUpdate={handleToggleWeeklyAutoUpdate}
         sponsorBlock={sponsorBlock}
         onToggleSponsorBlock={() => {
           setSponsorBlock((v) => {

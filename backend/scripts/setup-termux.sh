@@ -8,8 +8,8 @@ echo "=========================================="
 echo "[1/5] Actualizando paquetes de Termux..."
 pkg update -y && pkg upgrade -y
 
-echo "[2/5] Instalando Node.js, Python y herramientas base..."
-pkg install -y nodejs python git
+echo "[2/5] Instalando Node.js, Python, Git y FFmpeg (para 720p/1080p)..."
+pkg install -y nodejs python git ffmpeg
 
 echo "[3/5] Instalando yt-dlp con soporte JS completo..."
 pip install -U "yt-dlp[default]"
