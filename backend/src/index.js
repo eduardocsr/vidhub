@@ -6,6 +6,7 @@ const { spawn } = require('child_process');
 const express = require('express');
 const cors = require('cors');
 const {
+  isValidYoutubeId,
   getYtdlpVersion,
   checkFfmpegAvailable,
   searchVideos,
@@ -203,8 +204,42 @@ app.post('/api/update-engine', async (_req, res, next) => {
 const INITIAL_STREAM_CHUNK_BYTES = Number(process.env.INITIAL_STREAM_CHUNK_BYTES) || 2 * 1024 * 1024;
 const STREAM_CHUNK_BYTES = Number(process.env.STREAM_CHUNK_BYTES) || 4 * 1024 * 1024;
 const DOWNLOAD_CHUNK_BYTES = Number(process.env.DOWNLOAD_CHUNK_BYTES) || 8 * 1024 * 1024;
-const UPSTREAM_CONNECT_TIMEOUT_MS = Number(process.env.UPSTREAM_CONNECT_TIMEOUT_MS) || 15 * 1000;
-const UPSTREAM_CHUNK_IDLE_TIMEOUT_MS = Number(process.env.UPSTREAM_CHUNK_IDLE_TIMEOUT_MS) || 15 * 1000;
+const UPSTREAM_CONNECT_TIMEOUT_MS = Number(process.env.UPSTREAM_CONNECT_TIMEOUT_MS) || 20 * 1000;
+const UPSTREAM_CHUNK_IDLE_TIMEOUT_MS = Number(process.env.UPSTREAM_CHUNK_IDLE_TIMEOUT_MS) || 20 * 1000;
+
+const BLOCKED_UPSTREAM_HEADERS = new Set([
+  'host',
+  'connection',
+  'keep-alive',
+  'transfer-encoding',
+  'content-length',
+  'accept-encoding',
+  'te',
+  'upgrade',
+  'proxy-connection',
+]);
+
+function sanitizeUpstreamHeaders(rawHeaders, rangeValue) {
+  const clean = { 'User-Agent': 'Mozilla/5.0' };
+  if (rawHeaders && typeof rawHeaders === 'object') {
+    for (const [key, val] of Object.entries(rawHeaders)) {
+      if (val === undefined || val === null) continue;
+      const lower = String(key).toLowerCase();
+      if (BLOCKED_UPSTREAM_HEADERS.has(lower)) continue;
+      const strVal = String(val).replace(/[\r\n]+/g, ' ').trim();
+      if (strVal) clean[key] = strVal;
+    }
+  }
+  if (rangeValue) clean.Range = rangeValue;
+  return clean;
+}
+
+function formatFetchCause(err) {
+  const cause = err?.cause;
+  if (!cause) return err?.message || 'Error de red';
+  const parts = [cause.code, cause.message].filter(Boolean);
+  return parts.length > 0 ? `${err.message} (${parts.join(': ')})` : err.message;
+}
 
 function parseRangeHeader(header) {
   const m = /^bytes=(\d*)-(\d*)$/.exec(String(header || '').trim());
@@ -215,17 +250,21 @@ function parseRangeHeader(header) {
   };
 }
 
+/**
+ * Detecta desconexión real del cliente SIN usar `req.on('close')`, ya que en Node.js >= 16
+ * `req` emite 'close' al finalizar la lectura del body (inmediato en GET), antes de enviar la respuesta.
+ */
 function attachClientAbort(req, res, controller) {
   const onDisconnect = () => {
     if (!res.writableEnded && !controller.signal.aborted) {
       controller.abort();
     }
   };
-  req.on('close', onDisconnect);
   res.on('close', onDisconnect);
+  req.on('aborted', onDisconnect);
   return () => {
-    req.off('close', onDisconnect);
     res.off('close', onDisconnect);
+    req.off('aborted', onDisconnect);
   };
 }
 
@@ -274,10 +313,7 @@ async function fetchUpstreamRange(resolved, rangeValue, parentSignal) {
   try {
     const response = await fetch(resolved.url, {
       signal: reqController.signal,
-      headers: {
-        ...(resolved.streamObj?.httpHeaders || { 'User-Agent': 'Mozilla/5.0' }),
-        Range: rangeValue,
-      },
+      headers: sanitizeUpstreamHeaders(resolved.streamObj?.httpHeaders, rangeValue),
     });
     clearTimeout(connectTimer);
     return {
@@ -297,7 +333,14 @@ async function fetchUpstreamRange(resolved, rangeValue, parentSignal) {
       timeoutErr.statusCode = 504;
       throw timeoutErr;
     }
-    throw err;
+    if (parentSignal.aborted || err.name === 'AbortError') {
+      throw err;
+    }
+    const netErr = new Error(`Error de red hacia el origen del stream: ${formatFetchCause(err)}`);
+    netErr.statusCode = 502;
+    netErr.cause = err.cause || err;
+    netErr.isTransientFetchError = true;
+    throw netErr;
   }
 }
 
@@ -350,7 +393,7 @@ async function writeWebBody(body, res, parentSignal, abortUpstream) {
 }
 
 /**
- * Abre un rango contra Google reintentando una vez con URL fresca si expiró (403/410).
+ * Abre un rango contra Google reintentando una vez ante fallo transitorio de red o URL expirada (403/410).
  */
 async function openRangeWithRetry(id, mode, rangeValue, signal, state) {
   if (!state.resolved) {
@@ -359,7 +402,17 @@ async function openRangeWithRetry(id, mode, rangeValue, signal, state) {
   if (!state.resolved.url) return { noUrl: true };
   if (signal.aborted) return { aborted: true };
 
-  let attempt = await fetchUpstreamRange(state.resolved, rangeValue, signal);
+  let attempt;
+  try {
+    attempt = await fetchUpstreamRange(state.resolved, rangeValue, signal);
+  } catch (err) {
+    if (signal.aborted || err.name === 'AbortError' || !err.isTransientFetchError) {
+      throw err;
+    }
+    console.warn(`[VidHub Stream] Fallo transitorio en ${id} (${mode}): ${err.message}; reintentando...`);
+    attempt = await fetchUpstreamRange(state.resolved, rangeValue, signal);
+  }
+
   if (attempt.response.status === 403 || attempt.response.status === 410) {
     console.warn(`[VidHub Stream] ${id} (${mode}) devolvió ${attempt.response.status}; invalidando caché y reintentando...`);
     attempt.response.body?.cancel().catch(() => {});
@@ -719,17 +772,21 @@ app.get('/api/download/:id', async (req, res, next) => {
  * Pre-carga ligera en caché (máx. 1 proceso a la vez) para acelerar el primer Play.
  */
 app.post('/api/prefetch', (req, res) => {
-  const bodyIds = Array.isArray(req.body?.ids)
+  const rawIds = Array.isArray(req.body?.ids)
     ? req.body.ids
     : req.body?.id
       ? [req.body.id]
       : [];
+  const validIds = rawIds.filter((id) => isValidYoutubeId(id));
   const priority = Boolean(req.body?.priority);
-  const summary = prefetchVideos(bodyIds, { priority });
+  const summary = prefetchVideos(validIds, { priority });
   res.status(202).json({ status: 'queued', count: summary.queued, queueSize: summary.queueSize });
 });
 
 app.get('/api/prefetch/:id', (req, res) => {
+  if (!isValidYoutubeId(req.params.id)) {
+    return res.status(202).json({ status: 'ignored', count: 0, queueSize: 0 });
+  }
   const summary = prefetchVideos([req.params.id], { priority: true });
   res.status(202).json({ status: 'queued', count: summary.queued, queueSize: summary.queueSize });
 });
@@ -823,10 +880,17 @@ app.get('/api/iptv', async (req, res, next) => {
     if (!/^https?:\/\//i.test(targetUrl)) {
       return res.status(400).json({ error: 'La URL de la lista .m3u debe comenzar con http:// o https://' });
     }
-    const upstream = await fetch(targetUrl, {
-      headers: { 'User-Agent': 'VidHub/1.0' },
-      signal: AbortSignal.timeout(15000),
-    });
+    let upstream;
+    try {
+      upstream = await fetch(targetUrl, {
+        headers: { 'User-Agent': 'VidHub/1.0' },
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (fetchErr) {
+      return res.status(502).json({
+        error: `No se pudo conectar con la lista IPTV: ${formatFetchCause(fetchErr)}`,
+      });
+    }
     if (!upstream.ok) {
       return res.status(502).json({ error: `No se pudo descargar la lista IPTV (${upstream.status}).` });
     }
@@ -915,7 +979,6 @@ app.get('/api/local-stream/:filename', (req, res) => {
     const destroyStream = () => {
       if (!readStream.destroyed) readStream.destroy();
     };
-    req.on('close', destroyStream);
     res.on('close', destroyStream);
     readStream.on('error', () => {
       if (!res.writableEnded) res.destroy();
@@ -931,7 +994,6 @@ app.get('/api/local-stream/:filename', (req, res) => {
     const destroyStream = () => {
       if (!readStream.destroyed) readStream.destroy();
     };
-    req.on('close', destroyStream);
     res.on('close', destroyStream);
     readStream.on('error', () => {
       if (!res.writableEnded) res.destroy();
@@ -964,8 +1026,9 @@ app.use((err, _req, res, _next) => {
     err.code === 'ENOENT'
       ? 'No se encontró el binario "yt-dlp" o "pip" en el PATH del sistema.'
       : err.message || 'Error interno del servidor.';
+  const causeDetail = err.cause ? ` | cause=${err.cause.code || ''} ${err.cause.message || ''}`.trimEnd() : '';
 
-  console.error(`[VidHub Error] (${statusCode}):`, message);
+  console.error(`[VidHub Error] (${statusCode}): ${message}${causeDetail}`);
   res.status(statusCode).json({ error: message });
 });
 

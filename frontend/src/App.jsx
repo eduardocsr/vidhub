@@ -39,6 +39,12 @@ const MUSIC_HOME_FILTERS = [
 
 const PLAYBACK_RATES = [1, 1.25, 1.5, 2, 0.75];
 const VIDEO_QUALITIES = ['360', '720', '1080'];
+const YOUTUBE_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
+
+function isValidYoutubeId(rawId) {
+  const id = String(rawId || '').trim();
+  return YOUTUBE_ID_REGEX.test(id) && !/^(iptv|local)-/i.test(id);
+}
 
 function capitalizePill(text) {
   const s = String(text || '').trim();
@@ -668,7 +674,7 @@ export default function App() {
 
       for (const rawId of ids) {
         const id = String(rawId || '').trim();
-        if (!/^[a-zA-Z0-9_-]{6,20}$/.test(id)) continue;
+        if (!isValidYoutubeId(id)) continue;
         if (freshIds.includes(id)) continue;
         const lastAt = prefetchedAtRef.current.get(id);
         if (lastAt && now - lastAt < TTL_MS) continue;
@@ -696,7 +702,17 @@ export default function App() {
 
   const handlePrefetchVideo = useCallback(
     (video) => {
-      if (!video?.id || video.offlineBlobUrl || video.isLiveTv || video.isLocalMovie) return;
+      if (
+        !video?.id ||
+        !isValidYoutubeId(video.id) ||
+        video.offlineBlobUrl ||
+        video.isLiveTv ||
+        video.isLocalMovie ||
+        video.liveHlsUrl ||
+        video.directStreamUrl
+      ) {
+        return;
+      }
       prefetchCandidates([video.id], { priority: true });
     },
     [prefetchCandidates]
@@ -704,7 +720,13 @@ export default function App() {
 
   // Pre-carga inteligente en segundo plano de los próximos 2 videos (priorizando la cola del usuario)
   useEffect(() => {
-    if (!currentVideoData?.id || currentVideoData.offlineBlobUrl || currentVideoData.isLiveTv || currentVideoData.isLocalMovie) {
+    if (
+      !currentVideoData?.id ||
+      !isValidYoutubeId(currentVideoData.id) ||
+      currentVideoData.offlineBlobUrl ||
+      currentVideoData.isLiveTv ||
+      currentVideoData.isLocalMovie
+    ) {
       return undefined;
     }
     const startIdx = currentQueueIdx !== -1 ? currentQueueIdx + 1 : 0;
@@ -714,7 +736,16 @@ export default function App() {
     ];
     const nextIds = [];
     for (const v of candidates) {
-      if (v?.id && v.id !== currentVideoData.id && !nextIds.includes(v.id)) {
+      if (
+        v?.id &&
+        isValidYoutubeId(v.id) &&
+        !v.isLiveTv &&
+        !v.isLocalMovie &&
+        !v.liveHlsUrl &&
+        !v.directStreamUrl &&
+        v.id !== currentVideoData.id &&
+        !nextIds.includes(v.id)
+      ) {
         nextIds.push(v.id);
       }
       if (nextIds.length >= 2) break;
@@ -744,9 +775,9 @@ export default function App() {
       return undefined;
     }
     const topIds = homeVideos
+      .filter((v) => v?.id && isValidYoutubeId(v.id) && !v.isLiveTv && !v.isLocalMovie)
       .slice(0, 2)
-      .map((v) => v?.id)
-      .filter(Boolean);
+      .map((v) => v.id);
     if (topIds.length === 0) return undefined;
 
     const timer = setTimeout(() => {
@@ -977,6 +1008,7 @@ export default function App() {
     const savedSession = readLocal('vidhub_active_session', null);
     if (
       savedSession?.video?.id &&
+      isValidYoutubeId(savedSession.video.id) &&
       savedSession.updatedAt &&
       Date.now() - savedSession.updatedAt < 45 * 60 * 1000
     ) {
@@ -1003,7 +1035,14 @@ export default function App() {
     });
 
     const now = Date.now();
-    if (now - lastSessionSaveRef.current > 2000 && video?.id) {
+    if (
+      now - lastSessionSaveRef.current > 2000 &&
+      video?.id &&
+      isValidYoutubeId(video.id) &&
+      !video.isLiveTv &&
+      !video.isLocalMovie &&
+      !video.offlineBlobUrl
+    ) {
       lastSessionSaveRef.current = now;
       try {
         localStorage.setItem(

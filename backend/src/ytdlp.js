@@ -1,15 +1,22 @@
 const { execFile, spawn } = require('child_process');
 
 const MAX_BUFFER = 25 * 1024 * 1024; // 25 MB para soportar JSON extensos de yt-dlp -J
-const DEFAULT_TIMEOUT_MS = Number(process.env.YTDLP_TIMEOUT_MS) || 45 * 1000; // 45s por consulta
+const DEFAULT_TIMEOUT_MS = Number(process.env.YTDLP_TIMEOUT_MS) || 60 * 1000; // 60s por consulta
 const UPDATE_TIMEOUT_MS = 3 * 60 * 1000; // 3 min para pip install -U yt-dlp
 const VIDEO_CACHE_TTL_MS = Number(process.env.VIDEO_CACHE_TTL_MS) || 45 * 60 * 1000; // 45 min TTL configurable
 const VIDEO_CACHE_MAX_ENTRIES = Number(process.env.VIDEO_CACHE_MAX_ENTRIES) || 100;
 const STREAM_CACHE_MAX_ENTRIES = VIDEO_CACHE_MAX_ENTRIES * 3;
 const CACHE_CLEANUP_INTERVAL_MS = 5 * 60 * 1000; // Limpieza automática cada 5 min
-const FAST_PLAYER_CLIENTS = process.env.YTDLP_PLAYER_CLIENTS || 'android,web';
+const OPTIONAL_IPV4_FLAGS = process.env.YTDLP_FORCE_IPV4 === '1' ? ['--force-ipv4'] : [];
 
-const VIDEO_ID_REGEX = /^[a-zA-Z0-9_-]{6,20}$/;
+const YOUTUBE_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
+
+function isValidYoutubeId(rawId) {
+  const id = String(rawId || '').trim();
+  if (!YOUTUBE_ID_REGEX.test(id)) return false;
+  if (/^(iptv|local)-/i.test(id)) return false;
+  return true;
+}
 
 const videoDetailsCache = new Map();
 const streamEntryCache = new Map(); // Indexado por `${videoId}:${mode}:${quality}`
@@ -165,8 +172,18 @@ function clearVideoCache() {
   return cleared;
 }
 
+function extractPrimaryStderrLine(details = '') {
+  const lines = String(details || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const errorLine = lines.find((l) => /^ERROR:/i.test(l));
+  return errorLine || lines[lines.length - 1] || '';
+}
+
 /**
- * Traduce los errores técnicos de yt-dlp a mensajes claros para la interfaz.
+ * Traduce solo errores inequívocos de yt-dlp a mensajes claros para la interfaz,
+ * preservando el error real cuando no coincide con un caso conocido.
  */
 function friendlyYtdlpError(details = '') {
   const d = String(details);
@@ -175,7 +192,7 @@ function friendlyYtdlpError(details = '') {
   if (/Sign in to confirm your age|age-restricted|inappropriate for some users/i.test(d)) {
     return 'Este video tiene restricción de edad y requiere iniciar sesión en YouTube.';
   }
-  if (/Video unavailable|This video is unavailable|has been removed|does not exist|is not available/i.test(d)) {
+  if (/Video unavailable|This video is unavailable|This video has been removed|Video does not exist/i.test(d)) {
     return 'Este video no está disponible o fue eliminado.';
   }
   if (/This channel does not exist|404: Not Found|HTTP Error 404/i.test(d)) {
@@ -188,7 +205,7 @@ function friendlyYtdlpError(details = '') {
   if (/HTTP Error 429|Too Many Requests/i.test(d)) {
     return 'YouTube limitó temporalmente las consultas (429). Espera unos segundos e intenta de nuevo.';
   }
-  if (/Temporary failure in name resolution|Failed to resolve|Network is unreachable|timed out/i.test(d)) {
+  if (/Temporary failure in name resolution|Failed to resolve|Network is unreachable/i.test(d)) {
     return 'No hay conexión estable desde el servidor hacia YouTube. Verifica la red del servidor.';
   }
   return null;
@@ -200,12 +217,8 @@ function statusForYtdlpError(details = '', error = {}) {
   const d = String(details);
   if (/HTTP Error 429|Too Many Requests/i.test(d)) return 429;
   if (/Private video|members-only|Join this channel|Sign in to confirm your age|age-restricted|inappropriate/i.test(d)) return 403;
-  if (/Video unavailable|unavailable|removed|does not exist|not available|404/i.test(d)) return 404;
+  if (/Video unavailable|This video is unavailable|This video has been removed|This channel does not exist|HTTP Error 404/i.test(d)) return 404;
   return 502;
-}
-
-function isPermanentVideoError(err) {
-  return err && (err.statusCode === 400 || err.statusCode === 403 || err.statusCode === 404 || err.code === 'ENOENT');
 }
 
 /**
@@ -225,10 +238,14 @@ function runCommand(command, args, timeout = DEFAULT_TIMEOUT_MS) {
       (error, stdout, stderr) => {
         if (error) {
           const details = (stderr || error.message || '').trim();
+          console.error(
+            `[VidHub ${command} stderr] target=${args[0] || ''} code=${error.code || 'EXIT'} killed=${Boolean(error.killed)}:\n${details}`
+          );
           const friendly = friendlyYtdlpError(details);
+          const primaryLine = extractPrimaryStderrLine(details);
           const message = error.killed
             ? `Tiempo de espera agotado ejecutando ${command} (${Math.round(timeout / 1000)}s).`
-            : friendly || details || `Error ejecutando ${command}`;
+            : friendly || primaryLine || `Error ejecutando ${command}`;
           const err = new Error(message);
           err.code = error.code;
           err.killed = error.killed;
@@ -348,9 +365,9 @@ async function searchVideos(query) {
   const { stdout } = await runCommand('yt-dlp', [
     `ytsearch15:${trimmed}`,
     '--flat-playlist',
-    '--force-ipv4',
-    '--no-warnings',
+    ...OPTIONAL_IPV4_FLAGS,
     '-J',
+    '--no-warnings',
   ]);
 
   const data = JSON.parse(stdout);
@@ -393,9 +410,9 @@ async function getChannelVideos(rawHandle) {
     '--flat-playlist',
     '--playlist-end',
     '20',
-    '--force-ipv4',
-    '--no-warnings',
+    ...OPTIONAL_IPV4_FLAGS,
     '-J',
+    '--no-warnings',
   ]);
 
   const data = JSON.parse(stdout);
@@ -614,67 +631,30 @@ function buildVideoPayload(data, id) {
 }
 
 /**
- * Extrae metadatos y URLs de stream priorizando cliente rápido (android,web) e IPv4,
- * con fallback automático al modo EJS completo si YouTube lo requiere para ese video.
+ * Extrae metadatos y URLs de stream con los flags probados y estables en Termux
+ * (incluyendo `--js-runtimes node` y `--remote-components ejs:github` para el reto JS de YouTube).
  */
 async function extractVideoWithYtdlp(id) {
   const videoUrl = `https://www.youtube.com/watch?v=${id}`;
   const startedAt = Date.now();
 
-  const fastArgs = [
+  const { stdout } = await runCommand('yt-dlp', [
     videoUrl,
-    '--no-warnings',
     '--no-playlist',
-    '--force-ipv4',
-    '--skip-download',
-    '--no-check-formats',
-    '--extractor-args',
-    `youtube:player_client=${FAST_PLAYER_CLIENTS}`,
-    '--js-runtimes',
-    'node',
-    '-J',
-  ];
-
-  let fastError = null;
-  try {
-    const { stdout } = await runCommand('yt-dlp', fastArgs);
-    const data = JSON.parse(stdout);
-    const payload = buildVideoPayload(data, id);
-    if (payload.videoUrl || payload.audioUrl || payload.hlsUrl) {
-      console.log(`[VidHub yt-dlp] ${id} resuelto (fast/${FAST_PLAYER_CLIENTS}) en ${Date.now() - startedAt}ms`);
-      return payload;
-    }
-    console.warn(`[VidHub yt-dlp] ${id} sin streams en modo rápido, probando fallback completo...`);
-  } catch (err) {
-    if (isPermanentVideoError(err)) {
-      throw err;
-    }
-    fastError = err;
-    console.warn(`[VidHub yt-dlp] ${id} falló en modo rápido (${err.message}), probando fallback...`);
-  }
-
-  const fallbackArgs = [
-    videoUrl,
-    '--no-warnings',
-    '--no-playlist',
-    '--force-ipv4',
     '--skip-download',
     '--js-runtimes',
     'node',
     '--remote-components',
     'ejs:github',
+    ...OPTIONAL_IPV4_FLAGS,
     '-J',
-  ];
+    '--no-warnings',
+  ]);
 
-  try {
-    const { stdout } = await runCommand('yt-dlp', fallbackArgs);
-    const data = JSON.parse(stdout);
-    const payload = buildVideoPayload(data, id);
-    console.log(`[VidHub yt-dlp] ${id} resuelto (fallback) en ${Date.now() - startedAt}ms`);
-    return payload;
-  } catch (fallbackErr) {
-    throw fallbackErr || fastError;
-  }
+  const data = JSON.parse(stdout);
+  const payload = buildVideoPayload(data, id);
+  console.log(`[VidHub yt-dlp] ${id} resuelto en ${Date.now() - startedAt}ms`);
+  return payload;
 }
 
 /**
@@ -683,8 +663,8 @@ async function extractVideoWithYtdlp(id) {
  */
 async function getVideoDetails(videoId, { skipCache = false } = {}) {
   const id = String(videoId || '').trim();
-  if (!VIDEO_ID_REGEX.test(id)) {
-    const err = new Error('ID de video inválido.');
+  if (!isValidYoutubeId(id)) {
+    const err = new Error('ID de video de YouTube inválido.');
     err.statusCode = 400;
     throw err;
   }
@@ -728,8 +708,8 @@ async function getVideoDetails(videoId, { skipCache = false } = {}) {
  */
 async function resolveStreamDetails(videoId, mode = 'video', quality = '360', { skipCache = false } = {}) {
   const id = String(videoId || '').trim();
-  if (!VIDEO_ID_REGEX.test(id)) {
-    const err = new Error('ID de video inválido.');
+  if (!isValidYoutubeId(id)) {
+    const err = new Error('ID de video de YouTube inválido.');
     err.statusCode = 400;
     throw err;
   }
@@ -779,7 +759,7 @@ function prefetchVideos(ids = [], { priority = false } = {}) {
   const cleanIds = [];
   for (const raw of ids) {
     const id = String(raw || '').trim();
-    if (!VIDEO_ID_REGEX.test(id)) continue;
+    if (!isValidYoutubeId(id)) continue;
     if (cleanIds.includes(id)) continue;
     if (getCachedVideo(id)) continue;
     if (inFlightVideoRequests.has(id) || inFlightRefreshRequests.has(id)) continue;
@@ -850,9 +830,9 @@ async function getPlaylistVideos(rawInput) {
     '--flat-playlist',
     '--playlist-end',
     '50',
-    '--force-ipv4',
-    '--no-warnings',
+    ...OPTIONAL_IPV4_FLAGS,
     '-J',
+    '--no-warnings',
   ]);
 
   const data = JSON.parse(stdout);
@@ -906,6 +886,7 @@ async function checkFfmpegAvailable() {
 }
 
 module.exports = {
+  isValidYoutubeId,
   getYtdlpVersion,
   checkFfmpegAvailable,
   searchVideos,
