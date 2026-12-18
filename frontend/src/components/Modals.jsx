@@ -6,6 +6,7 @@ export function QuickAddSheet({
   open,
   onClose,
   onPlayById,
+  onImportPlaylist,
   onAddChannelByInput,
   onQuickSearch,
 }) {
@@ -18,6 +19,19 @@ export function QuickAddSheet({
     e.preventDefault();
     const val = input.trim();
     if (!val) return;
+
+    // Detectar enlace de Playlist de YouTube (youtube.com/playlist?list=...)
+    if (/youtube\.com\/playlist/i.test(val) || (/[?&]list=[a-zA-Z0-9_-]{10,}/.test(val) && !/[?&]v=/.test(val))) {
+      setBusy(true);
+      try {
+        await onImportPlaylist(val);
+        setInput('');
+        onClose();
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
 
     const ytId = extractYoutubeId(val);
     if (ytId) {
@@ -55,7 +69,7 @@ export function QuickAddSheet({
         </div>
 
         <p style={{ margin: '0 0 14px', fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-          Pega un <strong>enlace de YouTube</strong> para abrirlo directo sin anuncios, escribe un <strong>@canal</strong> para seguirlo o busca cualquier cantante.
+          Pega un <strong>enlace de video o playlist de YouTube</strong>, escribe un <strong>@canal</strong> para seguirlo o busca cualquier cantante.
         </p>
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -66,7 +80,7 @@ export function QuickAddSheet({
               autoFocus
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="https://youtu.be/..., @midudev o Karol G"
+              placeholder="Video, playlist (list=...), @canal o cantante"
             />
           </div>
 
@@ -76,7 +90,7 @@ export function QuickAddSheet({
             className="btn-primary"
             style={{ width: '100%', borderRadius: 14, padding: '13px 16px' }}
           >
-            {busy ? 'Agregando canal...' : 'Continuar'}
+            {busy ? 'Procesando...' : 'Continuar'}
           </button>
         </form>
       </div>

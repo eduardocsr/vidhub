@@ -1,5 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, Trash2, Lock } from 'lucide-react';
+
+function formatUptime(sec) {
+  if (!sec || sec < 60) return `${sec || 0}s`;
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
 
 const SLEEP_OPTIONS = [
   { label: 'Off', minutes: 0 },
@@ -16,15 +24,22 @@ export default function SettingsSheet({
   onSaveServerUrl,
   onUpdateEngine,
   updatingEngine,
+  onClearCache,
   sponsorBlock,
   onToggleSponsorBlock,
   sleepMinutes,
   onSelectSleepMinutes,
+  pinCode,
+  onSavePinCode,
 }) {
   const [urlDraft, setUrlDraft] = useState(serverUrl);
+  const [pinDraft, setPinDraft] = useState('');
+  const [editingPin, setEditingPin] = useState(false);
 
   useEffect(() => {
     setUrlDraft(serverUrl);
+    setEditingPin(false);
+    setPinDraft('');
   }, [serverUrl, open]);
 
   if (!open) return null;
@@ -77,6 +92,36 @@ export default function SettingsSheet({
             </strong>
           </div>
 
+          {isConnected && (
+            <div
+              className="tabular"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, 1fr)',
+                gap: 8,
+                padding: '10px 12px',
+                borderRadius: 14,
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border-subtle)',
+                fontSize: '0.74rem',
+                textAlign: 'center',
+              }}
+            >
+              <div>
+                <div style={{ color: 'var(--text-secondary)' }}>Activo</div>
+                <strong style={{ fontSize: '0.84rem' }}>{formatUptime(health.uptime)}</strong>
+              </div>
+              <div>
+                <div style={{ color: 'var(--text-secondary)' }}>RAM</div>
+                <strong style={{ fontSize: '0.84rem' }}>{health.memoryMb ? `${health.memoryMb} MB` : '--'}</strong>
+              </div>
+              <div>
+                <div style={{ color: 'var(--text-secondary)' }}>Caché</div>
+                <strong style={{ fontSize: '0.84rem' }}>{health.cachedVideos ?? 0} vids</strong>
+              </div>
+            </div>
+          )}
+
           <div>
             <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: 7 }}>
               URL del servidor (Wi-Fi / Tailscale)
@@ -112,15 +157,26 @@ export default function SettingsSheet({
             </div>
           </div>
 
-          <button
-            className="btn-primary"
-            onClick={onUpdateEngine}
-            disabled={updatingEngine}
-            style={{ width: '100%', borderRadius: 14, padding: '13px 16px', fontSize: '0.88rem' }}
-          >
-            {updatingEngine && <RefreshCw size={16} className="spin" />}
-            {updatingEngine ? 'Actualizando motor (pip)...' : 'Actualizar motor (yt-dlp)'}
-          </button>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              className="btn-primary"
+              onClick={onUpdateEngine}
+              disabled={updatingEngine}
+              style={{ flex: 1, borderRadius: 14, padding: '12px 14px', fontSize: '0.85rem' }}
+            >
+              {updatingEngine && <RefreshCw size={15} style={{ animation: 'spin 1s linear infinite' }} />}
+              {updatingEngine ? 'Actualizando...' : 'Actualizar yt-dlp'}
+            </button>
+            <button
+              className="btn-outline"
+              onClick={onClearCache}
+              style={{ borderRadius: 14, padding: '12px 13px' }}
+              title="Limpiar caché de streams en el servidor"
+            >
+              <Trash2 size={15} />
+              <span>Caché</span>
+            </button>
+          </div>
         </div>
 
         {/* SponsorBlock automático */}
@@ -151,7 +207,7 @@ export default function SettingsSheet({
         </div>
 
         {/* Temporizador de apagado */}
-        <div>
+        <div style={{ paddingBottom: 18, marginBottom: 18, borderBottom: '1px solid var(--border-subtle)' }}>
           <div style={{ fontSize: '0.93rem', fontWeight: 700, marginBottom: 11 }}>
             Temporizador de apagado
           </div>
@@ -170,6 +226,75 @@ export default function SettingsSheet({
               );
             })}
           </div>
+        </div>
+
+        {/* Bloqueo con PIN opcional (4 dígitos) */}
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div>
+              <div style={{ fontSize: '0.93rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Lock size={15} />
+                <span>Bloqueo con PIN</span>
+              </div>
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2 }}>
+                {pinCode ? 'Activo (4 dígitos)' : 'Protege VidHub al abrir la app'}
+              </div>
+            </div>
+            {pinCode ? (
+              <button
+                onClick={() => onSavePinCode('')}
+                className="btn-outline"
+                style={{ color: '#ef4444' }}
+              >
+                Desactivar
+              </button>
+            ) : (
+              <button
+                onClick={() => setEditingPin((v) => !v)}
+                className="btn-outline"
+              >
+                {editingPin ? 'Cancelar' : 'Configurar'}
+              </button>
+            )}
+          </div>
+
+          {editingPin && !pinCode && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (/^\d{4}$/.test(pinDraft)) {
+                  onSavePinCode(pinDraft);
+                  setPinDraft('');
+                  setEditingPin(false);
+                }
+              }}
+              style={{ display: 'flex', gap: 8, marginTop: 12 }}
+            >
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={pinDraft}
+                onChange={(e) => setPinDraft(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="4 dígitos (ej. 1234)"
+                style={{
+                  flex: 1,
+                  padding: '10px 14px',
+                  borderRadius: 12,
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-base)',
+                  color: 'var(--text-primary)',
+                  fontSize: '0.9rem',
+                  fontWeight: 700,
+                  letterSpacing: '0.2em',
+                  outline: 'none',
+                }}
+              />
+              <button type="submit" disabled={pinDraft.length !== 4} className="btn-primary" style={{ borderRadius: 12 }}>
+                Activar
+              </button>
+            </form>
+          )}
         </div>
       </div>
     </div>

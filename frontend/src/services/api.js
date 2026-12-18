@@ -39,6 +39,8 @@ export const api = {
   getHealth: (baseUrl) => requestJson('/api/health', {}, baseUrl),
   search: (q, baseUrl) => requestJson(`/api/search?q=${encodeURIComponent(q)}`, {}, baseUrl),
   getChannel: (handle, baseUrl) => requestJson(`/api/channel?handle=${encodeURIComponent(handle)}`, {}, baseUrl),
+  getPlaylist: (url, baseUrl) => requestJson(`/api/playlist?url=${encodeURIComponent(url)}`, {}, baseUrl),
+  clearCache: (baseUrl) => requestJson('/api/cache/clear', { method: 'POST' }, baseUrl),
   getVideo: (id, baseUrl) => requestJson(`/api/video/${encodeURIComponent(id)}`, {}, baseUrl),
   updateEngine: (baseUrl) => requestJson('/api/update-engine', { method: 'POST' }, baseUrl),
   prefetch: (ids, baseUrl) =>

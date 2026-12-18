@@ -7,8 +7,11 @@ const {
   getYtdlpVersion,
   searchVideos,
   getChannelVideos,
+  getPlaylistVideos,
   getVideoDetails,
   invalidateVideoCache,
+  getCacheStats,
+  clearVideoCache,
   prefetchVideos,
   updateYtdlpEngine,
 } = require('./ytdlp');
@@ -38,10 +41,15 @@ app.get('/api/health', async (_req, res) => {
     ytdlpVersion = 'unavailable';
   }
 
+  const { cachedVideos } = getCacheStats();
+  const memoryMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+
   res.json({
     status: 'ok',
     ytdlpVersion,
     uptime: Math.floor(process.uptime()),
+    memoryMb,
+    cachedVideos,
   });
 });
 
@@ -73,6 +81,28 @@ app.get('/api/channel', async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+/**
+ * 3b. GET /api/playlist?url=...
+ * Importa hasta 50 videos de una playlist pública de YouTube.
+ */
+app.get('/api/playlist', async (req, res, next) => {
+  try {
+    const playlist = await getPlaylistVideos(req.query.url || req.query.list);
+    res.json(playlist);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * 3c. POST /api/cache/clear
+ * Limpia la caché en memoria de streams extraídos para liberar RAM o forzar enlaces nuevos.
+ */
+app.post('/api/cache/clear', (_req, res) => {
+  const cleared = clearVideoCache();
+  res.json({ status: 'ok', cleared });
 });
 
 /**

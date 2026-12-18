@@ -17,6 +17,9 @@ import {
   SkipForward,
   SkipBack,
   Repeat,
+  Repeat1,
+  Shuffle,
+  Gauge,
   RotateCcw,
   RotateCw,
 } from 'lucide-react';
@@ -53,6 +56,12 @@ export default function PlayerView({
   onPlayVideo,
   autoPlayNext = true,
   onToggleAutoPlayNext,
+  repeatMode = 'off', // 'off' | 'all' | 'one'
+  onCycleRepeatMode,
+  shuffleEnabled = false,
+  onToggleShuffle,
+  playbackRate = 1,
+  onCyclePlaybackRate,
   onPlayNext,
   onPlayPrev,
   hasNext = false,
@@ -196,6 +205,12 @@ export default function PlayerView({
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [videoData?.id, videoData?.offlineBlobUrl, mode, serverUrl]);
+
+  // Sincronizar velocidad de reproducción (0.75x - 2x) en ambos motores
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.playbackRate = playbackRate;
+    if (audioRef.current) audioRef.current.playbackRate = playbackRate;
+  }, [playbackRate, videoData?.id, mode]);
 
   // Pausar cuando se dispara el temporizador de apagado
   useEffect(() => {
@@ -353,6 +368,14 @@ export default function PlayerView({
   }, [videoData?.id, videoData?.title, mode, hasNext, hasPrev]);
 
   const handleMediaEnded = () => {
+    if (repeatMode === 'one') {
+      const el = activeMediaEl();
+      if (el) {
+        el.currentTime = 0;
+        el.play().then(() => setIsPlaying(true)).catch(() => {});
+      }
+      return;
+    }
     setIsPlaying(false);
     if (autoPlayNext && hasNext && onPlayNext) {
       onPlayNext();
@@ -553,13 +576,35 @@ export default function PlayerView({
                     </button>
                   )}
                   <button
-                    onClick={onToggleAutoPlayNext}
-                    className={`btn-outline ${autoPlayNext ? 'active' : ''}`}
-                    style={{ padding: '8px 12px' }}
-                    title="Reproducción continua automática"
+                    onClick={onToggleShuffle}
+                    className={`btn-outline ${shuffleEnabled ? 'active' : ''}`}
+                    style={{ padding: '8px 11px' }}
+                    title={shuffleEnabled ? 'Aleatorio activado' : 'Activar modo aleatorio'}
                   >
-                    <Repeat size={14} />
-                    <span>Auto</span>
+                    <Shuffle size={14} />
+                  </button>
+                  <button
+                    onClick={onCycleRepeatMode}
+                    className={`btn-outline ${repeatMode !== 'off' ? 'active' : ''}`}
+                    style={{ padding: '8px 11px' }}
+                    title={
+                      repeatMode === 'one'
+                        ? 'Repetir esta canción'
+                        : repeatMode === 'all'
+                          ? 'Repetir lista completa'
+                          : 'Repetir desactivado'
+                    }
+                  >
+                    {repeatMode === 'one' ? <Repeat1 size={14} /> : <Repeat size={14} />}
+                  </button>
+                  <button
+                    onClick={onCyclePlaybackRate}
+                    className={`btn-outline tabular ${playbackRate !== 1 ? 'active' : ''}`}
+                    style={{ padding: '8px 11px', fontSize: '0.76rem' }}
+                    title="Velocidad de reproducción"
+                  >
+                    <Gauge size={14} />
+                    <span>{playbackRate}x</span>
                   </button>
                   <button onClick={triggerPictureInPicture} className="btn-outline" style={{ padding: '8px 13px' }}>
                     <PictureInPicture2 size={15} />

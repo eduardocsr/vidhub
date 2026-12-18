@@ -12,6 +12,18 @@ function invalidateVideoCache(videoId) {
   videoDetailsCache.delete(String(videoId || '').trim());
 }
 
+function getCacheStats() {
+  return {
+    cachedVideos: videoDetailsCache.size,
+  };
+}
+
+function clearVideoCache() {
+  const cleared = videoDetailsCache.size;
+  videoDetailsCache.clear();
+  return cleared;
+}
+
 /**
  * Traduce los errores técnicos de yt-dlp a mensajes claros para la interfaz.
  */
@@ -477,6 +489,58 @@ async function prefetchVideos(ids = []) {
 }
 
 /**
+ * Importa hasta 50 videos de una playlist pública de YouTube a partir de su URL o parámetro `list=`.
+ */
+async function getPlaylistVideos(rawInput) {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) {
+    const err = new Error('Debes indicar el enlace o ID de la playlist.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let listId = null;
+  try {
+    const parsed = new URL(trimmed);
+    listId = parsed.searchParams.get('list');
+  } catch {
+    if (/^[a-zA-Z0-9_-]{10,64}$/.test(trimmed)) {
+      listId = trimmed;
+    }
+  }
+
+  if (!listId || !/^[a-zA-Z0-9_-]{10,64}$/.test(listId)) {
+    const err = new Error('Enlace o ID de playlist inválido.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const playlistUrl = `https://www.youtube.com/playlist?list=${listId}`;
+  const { stdout } = await runCommand('yt-dlp', [
+    playlistUrl,
+    '--flat-playlist',
+    '--playlist-end',
+    '50',
+    '-J',
+    '--no-warnings',
+  ]);
+
+  const data = JSON.parse(stdout);
+  const entries = Array.isArray(data.entries) ? data.entries : [];
+  const videos = entries
+    .filter((entry) => entry && entry.id)
+    .slice(0, 50)
+    .map((entry) => mapVideoSummary(entry));
+
+  return {
+    id: data.id || listId,
+    title: data.title || 'Playlist importada',
+    count: videos.length,
+    videos,
+  };
+}
+
+/**
  * Actualiza yt-dlp mediante `pip install -U yt-dlp` y devuelve la nueva versión.
  */
 async function updateYtdlpEngine() {
@@ -503,8 +567,11 @@ module.exports = {
   getYtdlpVersion,
   searchVideos,
   getChannelVideos,
+  getPlaylistVideos,
   getVideoDetails,
   invalidateVideoCache,
+  getCacheStats,
+  clearVideoCache,
   prefetchVideos,
   updateYtdlpEngine,
 };

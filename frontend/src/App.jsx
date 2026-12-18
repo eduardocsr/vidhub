@@ -7,6 +7,7 @@ import ChannelsView from './components/ChannelsView';
 import LibraryView from './components/LibraryView';
 import PlayerView from './components/PlayerView';
 import SettingsSheet from './components/SettingsSheet';
+import PinLockOverlay from './components/PinLockOverlay';
 import { QuickAddSheet, CollectionPickerSheet } from './components/Modals';
 import { api, getDefaultServerUrl, setServerUrl, fetchSponsorSegments } from './services/api';
 import {
@@ -18,11 +19,14 @@ import {
 
 const BASE_HOME_FILTERS = [
   { label: 'Para ti', query: null, isPersonalized: true },
+  { label: 'Suscripciones', query: null, isSubscriptions: true },
   { label: 'Sin ver', query: null },
   { label: 'Música', query: 'exitos musica latina acustico lofi' },
   { label: 'Cursos', query: 'curso completo español programacion arquitectura' },
   { label: 'IA & Dev', query: 'inteligencia artificial desarrollo software nodejs' },
 ];
+
+const PLAYBACK_RATES = [1, 1.25, 1.5, 2, 0.75];
 
 function capitalizePill(text) {
   const s = String(text || '').trim();
@@ -71,6 +75,11 @@ export default function App() {
   const [watchedMap, setWatchedMap] = useState(() => readLocal('vidhub_watched', {}));
   const [sponsorBlock, setSponsorBlock] = useState(() => readLocal('vidhub_sponsorblock', true));
   const [autoPlayNext, setAutoPlayNext] = useState(() => readLocal('vidhub_autoplay', true));
+  const [shuffleEnabled, setShuffleEnabled] = useState(() => readLocal('vidhub_shuffle', false));
+  const [repeatMode, setRepeatMode] = useState(() => localStorage.getItem('vidhub_repeat') || 'off');
+  const [playbackRate, setPlaybackRate] = useState(() => Number(localStorage.getItem('vidhub_rate')) || 1);
+  const [pinCode, setPinCode] = useState(() => localStorage.getItem('vidhub_pin') || '');
+  const [pinUnlocked, setPinUnlocked] = useState(() => sessionStorage.getItem('vidhub_pin_ok') === '1');
   const [offlineItems, setOfflineItems] = useState([]);
   const libraryHydratedRef = useRef(false);
 
@@ -127,6 +136,10 @@ export default function App() {
   useEffect(() => { localStorage.setItem('vidhub_watched', JSON.stringify(watchedMap)); }, [watchedMap]);
   useEffect(() => { localStorage.setItem('vidhub_sponsorblock', JSON.stringify(sponsorBlock)); }, [sponsorBlock]);
   useEffect(() => { localStorage.setItem('vidhub_autoplay', JSON.stringify(autoPlayNext)); }, [autoPlayNext]);
+  useEffect(() => { localStorage.setItem('vidhub_shuffle', JSON.stringify(shuffleEnabled)); }, [shuffleEnabled]);
+  useEffect(() => { localStorage.setItem('vidhub_repeat', repeatMode); }, [repeatMode]);
+  useEffect(() => { localStorage.setItem('vidhub_rate', String(playbackRate)); }, [playbackRate]);
+  useEffect(() => { localStorage.setItem('vidhub_pin', pinCode); }, [pinCode]);
 
   // Sincronización bidireccional de Biblioteca con el servidor (PC <-> Celular por Tailscale)
   const lastSyncedAtRef = useRef(0);
@@ -257,9 +270,10 @@ export default function App() {
       }));
     return [
       BASE_HOME_FILTERS[0], // Para ti
-      BASE_HOME_FILTERS[1], // Sin ver
+      BASE_HOME_FILTERS[1], // Suscripciones
+      BASE_HOME_FILTERS[2], // Sin ver
       ...dynamicPills,
-      ...BASE_HOME_FILTERS.slice(2),
+      ...BASE_HOME_FILTERS.slice(3),
     ];
   }, [searchHistory]);
 
@@ -282,9 +296,49 @@ export default function App() {
     return seeds.join('||');
   }, [searchHistory, history]);
 
-  // Cargar feed de Inicio personalizado o por categoría
+  // Cargar feed de Inicio personalizado, Suscripciones o por categoría
   const loadHomeCategory = useCallback(async (filterLabel, baseUrl = serverUrl) => {
     const found = homeFilters.find((f) => f.label === filterLabel);
+
+    if (filterLabel === 'Suscripciones' || found?.isSubscriptions) {
+      const chKeys = followedChannels.slice(0, 4).map((c) => c.key).filter(Boolean);
+      if (chKeys.length === 0) {
+        setHomeVideos([]);
+        return;
+      }
+      const cacheKey = `${baseUrl}::subs::${chKeys.join(',')}`;
+      if (feedCacheRef.current[cacheKey]) {
+        setHomeVideos(feedCacheRef.current[cacheKey]);
+        return;
+      }
+      setLoadingHome(true);
+      try {
+        const responses = await Promise.allSettled(chKeys.map((k) => api.getChannel(k, baseUrl)));
+        const lists = responses
+          .filter((r) => r.status === 'fulfilled' && Array.isArray(r.value?.videos))
+          .map((r) => r.value.videos);
+
+        const merged = [];
+        const seen = new Set();
+        const maxLen = Math.max(0, ...lists.map((l) => l.length));
+        for (let i = 0; i < maxLen; i += 1) {
+          for (const l of lists) {
+            const item = l[i];
+            if (item && item.id && !seen.has(item.id)) {
+              seen.add(item.id);
+              merged.push(item);
+            }
+          }
+        }
+        feedCacheRef.current[cacheKey] = merged;
+        setHomeVideos(merged);
+      } catch {
+        // Silencioso si el motor está offline
+      } finally {
+        setLoadingHome(false);
+      }
+      return;
+    }
 
     if (filterLabel === 'Para ti' || found?.isPersonalized) {
       const seeds = personalizedSeedsKey ? personalizedSeedsKey.split('||').filter(Boolean) : [];
@@ -354,7 +408,7 @@ export default function App() {
     } finally {
       setLoadingHome(false);
     }
-  }, [serverUrl, homeFilters, personalizedSeedsKey]);
+  }, [serverUrl, homeFilters, personalizedSeedsKey, followedChannels]);
 
   useEffect(() => {
     if (homeFilter !== 'Sin ver') {
@@ -490,14 +544,25 @@ export default function App() {
     : -1;
   const hasPrevInQueue = currentQueueIdx > 0;
   const hasNextInQueue =
-    currentQueueIdx !== -1
-      ? currentQueueIdx < effectiveQueue.length - 1
-      : effectiveQueue.length > 1;
+    shuffleEnabled || repeatMode === 'all'
+      ? effectiveQueue.length > 1
+      : currentQueueIdx !== -1
+        ? currentQueueIdx < effectiveQueue.length - 1
+        : effectiveQueue.length > 1;
 
   const handlePlayNext = () => {
     if (!effectiveQueue.length) return;
-    const nextIdx = currentQueueIdx !== -1 ? currentQueueIdx + 1 : 0;
-    const nextVideo = effectiveQueue[nextIdx];
+    let nextVideo = null;
+    if (shuffleEnabled && effectiveQueue.length > 1) {
+      const others = effectiveQueue.filter((item) => item.id !== currentVideoData?.id);
+      nextVideo = others[Math.floor(Math.random() * others.length)];
+    } else {
+      let nextIdx = currentQueueIdx !== -1 ? currentQueueIdx + 1 : 0;
+      if (nextIdx >= effectiveQueue.length && repeatMode === 'all') {
+        nextIdx = 0;
+      }
+      nextVideo = effectiveQueue[nextIdx];
+    }
     if (nextVideo) {
       handlePlayById(nextVideo.id, nextVideo, null, { expand: playerExpanded });
     }
@@ -821,6 +886,38 @@ export default function App() {
     }
   };
 
+  const handleImportPlaylist = async (playlistUrl) => {
+    try {
+      const data = await api.getPlaylist(playlistUrl, serverUrl);
+      if (!data.videos || data.videos.length === 0) {
+        showToast('La playlist no tiene videos disponibles');
+        return;
+      }
+      const newCol = {
+        id: `col-pl-${Date.now()}`,
+        name: data.title || 'Playlist importada',
+        items: data.videos,
+      };
+      setCollections((prev) => [newCol, ...prev]);
+      setActiveTab('library');
+      setPlayerExpanded(false);
+      showToast(`Playlist "${newCol.name}" importada (${data.videos.length} videos)`);
+    } catch (err) {
+      showToast(err.message || 'No se pudo importar esa playlist');
+    }
+  };
+
+  const handleClearCache = async () => {
+    try {
+      const res = await api.clearCache(serverUrl);
+      feedCacheRef.current = {};
+      await checkBackendHealth(serverUrl);
+      showToast(`Caché limpiada (${res.cleared || 0} videos liberados)`);
+    } catch {
+      showToast('No se pudo limpiar la caché del servidor');
+    }
+  };
+
   const handleUpdateEngine = async () => {
     setUpdatingEngine(true);
     try {
@@ -857,6 +954,15 @@ export default function App() {
 
   return (
     <div className="app-container">
+      {pinCode && !pinUnlocked && (
+        <PinLockOverlay
+          expectedPin={pinCode}
+          onUnlock={() => {
+            sessionStorage.setItem('vidhub_pin_ok', '1');
+            setPinUnlocked(true);
+          }}
+        />
+      )}
       <Header
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
@@ -913,6 +1019,33 @@ export default function App() {
               showToast(!v ? 'Reproducción continua automática activada' : 'Reproducción automática desactivada');
               return !v;
             });
+          }}
+          repeatMode={repeatMode}
+          onCycleRepeatMode={() => {
+            const order = ['off', 'all', 'one'];
+            const next = order[(order.indexOf(repeatMode) + 1) % order.length];
+            setRepeatMode(next);
+            showToast(
+              next === 'one'
+                ? 'Repetir esta canción'
+                : next === 'all'
+                  ? 'Repetir toda la lista'
+                  : 'Repetición desactivada'
+            );
+          }}
+          shuffleEnabled={shuffleEnabled}
+          onToggleShuffle={() => {
+            setShuffleEnabled((v) => {
+              showToast(!v ? 'Modo aleatorio activado' : 'Modo aleatorio desactivado');
+              return !v;
+            });
+          }}
+          playbackRate={playbackRate}
+          onCyclePlaybackRate={() => {
+            const idx = PLAYBACK_RATES.indexOf(playbackRate);
+            const next = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length];
+            setPlaybackRate(next);
+            showToast(`Velocidad ${next}x`);
           }}
           onPlayNext={handlePlayNext}
           onPlayPrev={handlePlayPrev}
@@ -1087,6 +1220,7 @@ export default function App() {
         onSaveServerUrl={handleSaveServerUrl}
         onUpdateEngine={handleUpdateEngine}
         updatingEngine={updatingEngine}
+        onClearCache={handleClearCache}
         sponsorBlock={sponsorBlock}
         onToggleSponsorBlock={() => {
           setSponsorBlock((v) => {
@@ -1096,6 +1230,18 @@ export default function App() {
         }}
         sleepMinutes={sleepMinutes}
         onSelectSleepMinutes={handleSelectSleepMinutes}
+        pinCode={pinCode}
+        onSavePinCode={(nextPin) => {
+          setPinCode(nextPin);
+          if (nextPin) {
+            sessionStorage.setItem('vidhub_pin_ok', '1');
+            setPinUnlocked(true);
+            showToast('Bloqueo con PIN activado');
+          } else {
+            sessionStorage.removeItem('vidhub_pin_ok');
+            showToast('Bloqueo con PIN desactivado');
+          }
+        }}
       />
 
       {/* Acción rápida (+) */}
@@ -1103,6 +1249,7 @@ export default function App() {
         open={quickAddOpen}
         onClose={() => setQuickAddOpen(false)}
         onPlayById={(id) => handlePlayById(id)}
+        onImportPlaylist={handleImportPlaylist}
         onAddChannelByInput={handleAddChannelByInput}
         onQuickSearch={(q) => {
           setQuickSearchSeed(q);
