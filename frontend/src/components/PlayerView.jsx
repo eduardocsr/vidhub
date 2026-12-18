@@ -656,6 +656,7 @@ export default function PlayerView({
       (videoQuality === '720' || videoQuality === '1080');
 
     if (isHdRemux) {
+      watchdog.resetForNewMedia();
       hdOffsetRef.current = safeSec;
       savedTimeRef.current = safeSec;
       setCurrentTime(safeSec);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-const STALL_THRESHOLD_MS = 4000;
+const INITIAL_LOAD_TIMEOUT_MS = 24000;
+const STALL_THRESHOLD_MS = 4500;
 const WATCHDOG_POLL_MS = 1000;
 const MAX_CONSECUTIVE_RETRIES = 3;
 const RETRY_BACKOFF_MS = [0, 1500, 3000];
@@ -19,9 +20,11 @@ function buildCacheBustedUrl(rawSrc) {
 
 /**
  * Vigilancia de reproducción (stall watchdog) y auto-recuperación para <video> y <audio>.
- * - Detecta atascos en `waiting`/`stalled` > 4s sin avance real de `currentTime`.
- * - Intento 1: re-sincronización ligera (`currentTime - 0.1` + `play()`).
- * - Intentos 2-3: recarga controlada con backoff progresivo preservando `currentTime` y estado.
+ * - No interrumpe el cold start inicial de yt-dlp: espera `playing` o `currentTime > 0.5`
+ *   (con un timeout largo de 24s solo si la carga inicial realmente se cuelga).
+ * - Una vez iniciada la reproducción, vigila cortes reales (`waiting`/`stalled` > 4.5s):
+ *   - Intento 1: re-sincronización ligera (`currentTime - 0.1` + `play()`).
+ *   - Intentos 2-3: recarga controlada con backoff progresivo preservando `currentTime`.
  * - Retoma automáticamente al recuperar conexión (`window.online`).
  */
 export function useMediaWatchdog({
@@ -45,6 +48,8 @@ export function useMediaWatchdog({
 
   const userPausedRef = useRef(false);
   const endedRef = useRef(false);
+  const hasStartedPlayingRef = useRef(false);
+  const loadStartedAtRef = useRef(Date.now());
   const recoveringRef = useRef(false);
   const retryCountRef = useRef(0);
   const stalledSinceRef = useRef(null);
@@ -94,13 +99,16 @@ export function useMediaWatchdog({
 
   const resetForNewMedia = useCallback(() => {
     clearTimers();
+    const now = Date.now();
     userPausedRef.current = false;
     endedRef.current = false;
+    hasStartedPlayingRef.current = false;
+    loadStartedAtRef.current = now;
     recoveringRef.current = false;
     retryCountRef.current = 0;
     stalledSinceRef.current = null;
     lastRawTimeRef.current = 0;
-    lastProgressAtRef.current = Date.now();
+    lastProgressAtRef.current = now;
     progressSinceRecoveryRef.current = 0;
     wasActiveBeforeOfflineRef.current = false;
     setRecoveryState(null);
@@ -108,6 +116,7 @@ export function useMediaWatchdog({
   }, [clearTimers]);
 
   const executeControlledReload = useCallback((el, resumeSec) => {
+    loadStartedAtRef.current = Date.now();
     const cb = callbacksRef.current;
     const hls = cb.getHlsInstance ? cb.getHlsInstance() : null;
 
@@ -261,6 +270,10 @@ export function useMediaWatchdog({
       const now = Date.now();
       const rawTime = el.currentTime || 0;
 
+      if (rawTime > 0.5 && !hasStartedPlayingRef.current) {
+        hasStartedPlayingRef.current = true;
+      }
+
       if (Math.abs(rawTime - lastRawTimeRef.current) >= 0.05) {
         lastRawTimeRef.current = rawTime;
         lastProgressAtRef.current = now;
@@ -268,7 +281,17 @@ export function useMediaWatchdog({
         return;
       }
 
-      // Detectar atasco real: intentando reproducir, en waiting/stalled o sin avance > 4s
+      // Durante la carga inicial (cold start de yt-dlp), NO disparar el watchdog de 4.5s;
+      // esperar hasta INITIAL_LOAD_TIMEOUT_MS (24s) antes de considerar la carga colgada.
+      if (!hasStartedPlayingRef.current) {
+        if (el.readyState < 3 && now - loadStartedAtRef.current >= INITIAL_LOAD_TIMEOUT_MS) {
+          loadStartedAtRef.current = now;
+          runRecoveryStep('initial-timeout', true);
+        }
+        return;
+      }
+
+      // Una vez iniciada la reproducción, vigilar microcortes reales (`waiting`/`stalled` > 4.5s)
       const isBufferStarved = el.readyState < 3 || el.networkState === 2 || stalledSinceRef.current !== null;
       const stuckReference = stalledSinceRef.current || lastProgressAtRef.current;
       const elapsedStuckMs = now - stuckReference;
@@ -341,14 +364,14 @@ export function useMediaWatchdog({
   }, [recoveryState]);
 
   const onMediaWaiting = useCallback(() => {
-    if (userPausedRef.current || endedRef.current) return;
+    if (userPausedRef.current || endedRef.current || !hasStartedPlayingRef.current) return;
     if (stalledSinceRef.current === null) {
       stalledSinceRef.current = Date.now();
     }
   }, []);
 
   const onMediaStalled = useCallback(() => {
-    if (userPausedRef.current || endedRef.current) return;
+    if (userPausedRef.current || endedRef.current || !hasStartedPlayingRef.current) return;
     if (stalledSinceRef.current === null) {
       stalledSinceRef.current = Date.now();
     }
@@ -357,6 +380,7 @@ export function useMediaWatchdog({
   const onMediaPlaying = useCallback(() => {
     userPausedRef.current = false;
     endedRef.current = false;
+    hasStartedPlayingRef.current = true;
     wasActiveBeforeOfflineRef.current = false;
     stalledSinceRef.current = null;
     lastProgressAtRef.current = Date.now();
@@ -369,6 +393,9 @@ export function useMediaWatchdog({
 
   const onMediaTimeUpdate = useCallback((rawTime) => {
     const t = Number(rawTime) || 0;
+    if (t > 0.5 && !hasStartedPlayingRef.current) {
+      hasStartedPlayingRef.current = true;
+    }
     const delta = Math.abs(t - lastRawTimeRef.current);
     if (delta >= 0.05) {
       lastRawTimeRef.current = t;
