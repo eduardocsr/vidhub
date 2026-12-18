@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Film, Headphones, Zap, ShieldCheck } from 'lucide-react';
+import { Film, Headphones, Clapperboard, Zap, ShieldCheck } from 'lucide-react';
 
 export default function ModeSplash({ onSelectMode }) {
   const [remember, setRemember] = useState(true);
@@ -49,7 +49,7 @@ export default function ModeSplash({ onSelectMode }) {
             ¿Cómo quieres usar VidHub?
           </h1>
           <p style={{ margin: '8px 0 0', fontSize: '0.86rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-            Puedes cambiar entre Video y Música en cualquier momento desde la barra superior.
+            Puedes cambiar entre Video, Música y Cine en cualquier momento desde la barra superior.
           </p>
         </div>
 
@@ -146,6 +146,45 @@ export default function ModeSplash({ onSelectMode }) {
               <div style={{ fontSize: '1.05rem', fontWeight: 800 }}>VidHub Video</div>
               <p style={{ margin: '6px 0 0', fontSize: '0.81rem', color: 'var(--text-secondary)', lineHeight: 1.48 }}>
                 Experiencia completa estilo YouTube: video hasta 1080p HD, capítulos interactivos, ventana flotante y cursos.
+              </p>
+            </div>
+          </button>
+
+          {/* Tarjeta 3: VidHub Cine & TV (estilo Netflix / XuperTV) */}
+          <button
+            onClick={() => onSelectMode('cinema', remember)}
+            style={{
+              padding: 20,
+              borderRadius: 24,
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-subtle)',
+              textAlign: 'left',
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: 16,
+              boxShadow: 'var(--shadow-card)',
+              transition: 'transform 0.15s ease, border-color 0.2s ease',
+            }}
+          >
+            <div
+              style={{
+                width: 52,
+                height: 52,
+                borderRadius: 18,
+                background: 'var(--accent-soft)',
+                color: 'var(--accent)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <Clapperboard size={24} />
+            </div>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: '1.05rem', fontWeight: 800 }}>VidHub Cine &amp; TV</div>
+              <p style={{ margin: '6px 0 0', fontSize: '0.81rem', color: 'var(--text-secondary)', lineHeight: 1.48 }}>
+                Cartelera de películas completas por género, TV en vivo legal (.m3u) y tus películas guardadas en tu Xiaomi.
               </p>
             </div>
           </button>

@@ -1,3 +1,4 @@
+const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const { once } = require('events');
@@ -579,6 +580,160 @@ app.put('/api/library', (req, res, next) => {
     res.json({ status: 'ok', updatedAt });
   } catch (err) {
     next(err);
+  }
+});
+
+/**
+ * 10. GET /api/iptv?url=...
+ * Descarga y parsea una lista IPTV legal (.m3u) evitando bloqueos CORS en el navegador.
+ */
+const DEFAULT_IPTV_URL = 'https://iptv-org.github.io/iptv/languages/spa.m3u';
+
+function parseM3uPlaylist(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const channels = [];
+  let current = null;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    if (line.startsWith('#EXTINF')) {
+      const logoMatch = /tvg-logo="([^"]*)"/i.exec(line);
+      const groupMatch = /group-title="([^"]*)"/i.exec(line);
+      const commaIdx = line.lastIndexOf(',');
+      const name = commaIdx !== -1 ? line.slice(commaIdx + 1).trim() : 'Canal en vivo';
+
+      current = {
+        name: name || 'Canal en vivo',
+        logo: logoMatch && logoMatch[1] ? logoMatch[1] : null,
+        group: groupMatch && groupMatch[1] ? groupMatch[1].split(';')[0].trim() : 'General',
+      };
+    } else if (!line.startsWith('#') && /^https?:\/\//i.test(line)) {
+      if (current) {
+        channels.push({
+          id: `iptv-${channels.length + 1}`,
+          name: current.name,
+          logo: current.logo,
+          group: current.group || 'General',
+          url: line,
+        });
+        current = null;
+        if (channels.length >= 450) break;
+      }
+    }
+  }
+
+  const groupSet = new Set(channels.map((c) => c.group));
+  return {
+    count: channels.length,
+    groups: Array.from(groupSet).sort((a, b) => a.localeCompare(b)),
+    channels,
+  };
+}
+
+app.get('/api/iptv', async (req, res, next) => {
+  try {
+    const targetUrl = String(req.query.url || DEFAULT_IPTV_URL).trim();
+    if (!/^https?:\/\//i.test(targetUrl)) {
+      return res.status(400).json({ error: 'La URL de la lista .m3u debe comenzar con http:// o https://' });
+    }
+    const upstream = await fetch(targetUrl, {
+      headers: { 'User-Agent': 'VidHub/1.0' },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!upstream.ok) {
+      return res.status(502).json({ error: `No se pudo descargar la lista IPTV (${upstream.status}).` });
+    }
+    const text = await upstream.text();
+    const parsed = parseM3uPlaylist(text);
+    res.json({ sourceUrl: targetUrl, ...parsed });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * 11. GET /api/local-movies y GET /api/local-stream/:filename
+ * Sirve películas locales guardadas en ~/storage/movies (Termux) o backend/movies con soporte Range 206.
+ */
+function resolveMoviesDir() {
+  if (process.env.VIDHUB_MOVIES_DIR && fs.existsSync(process.env.VIDHUB_MOVIES_DIR)) {
+    return process.env.VIDHUB_MOVIES_DIR;
+  }
+  const termuxMovies = path.join(os.homedir(), 'storage', 'movies');
+  if (fs.existsSync(termuxMovies)) return termuxMovies;
+  return path.join(__dirname, '../movies');
+}
+
+const LOCAL_VIDEO_EXTS = new Set(['.mp4', '.mkv', '.webm', '.mov', '.m4v']);
+
+app.get('/api/local-movies', (_req, res) => {
+  const dir = resolveMoviesDir();
+  if (!fs.existsSync(dir)) {
+    return res.json({ folder: dir, movies: [] });
+  }
+  try {
+    const files = fs.readdirSync(dir);
+    const movies = files
+      .filter((f) => LOCAL_VIDEO_EXTS.has(path.extname(f).toLowerCase()))
+      .map((filename) => {
+        const stat = fs.statSync(path.join(dir, filename));
+        const ext = path.extname(filename);
+        const title = path.basename(filename, ext).replace(/[._]+/g, ' ').trim();
+        return {
+          id: `local-${encodeURIComponent(filename)}`,
+          filename,
+          title,
+          ext: ext.replace('.', '').toUpperCase(),
+          sizeMb: Math.round(stat.size / (1024 * 1024)),
+        };
+      })
+      .sort((a, b) => a.title.localeCompare(b.title));
+
+    res.json({ folder: dir, movies });
+  } catch {
+    res.json({ folder: dir, movies: [] });
+  }
+});
+
+app.get('/api/local-stream/:filename', (req, res) => {
+  const safeName = path.basename(String(req.params.filename || ''));
+  const dir = resolveMoviesDir();
+  const filePath = path.join(dir, safeName);
+
+  if (!safeName || !LOCAL_VIDEO_EXTS.has(path.extname(safeName).toLowerCase()) || !fs.existsSync(filePath)) {
+    return res.status(404).json({ error: 'Película local no encontrada.' });
+  }
+
+  const stat = fs.statSync(filePath);
+  const fileSize = stat.size;
+  const ext = path.extname(safeName).toLowerCase();
+  const contentType =
+    ext === '.webm' ? 'video/webm' : ext === '.mkv' ? 'video/x-matroska' : 'video/mp4';
+
+  const parsed = parseRangeHeader(req.headers.range);
+  if (parsed && parsed.start !== null) {
+    const start = parsed.start;
+    const end = parsed.end !== null ? Math.min(parsed.end, fileSize - 1) : Math.min(start + STREAM_CHUNK_BYTES - 1, fileSize - 1);
+    if (start >= fileSize) {
+      res.setHeader('Content-Range', `bytes */${fileSize}`);
+      return res.status(416).end();
+    }
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Length', String(end - start + 1));
+    res.setHeader('Content-Type', contentType);
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(filePath, { start, end }).pipe(res);
+  } else {
+    res.status(200);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Length', String(fileSize));
+    res.setHeader('Content-Type', contentType);
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(filePath).pipe(res);
   }
 });
 

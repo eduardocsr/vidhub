@@ -221,7 +221,7 @@ export default function PlayerView({
   // Relevo automático a segundo plano al salir de la pantalla o bloquear el celular en modo Video
   useEffect(() => {
     const onVisibility = () => {
-      if (!videoData?.id || mode !== 'video') return;
+      if (!videoData?.id || mode !== 'video' || videoData.liveHlsUrl || videoData.directStreamUrl) return;
       const videoEl = videoRef.current;
       const audioEl = audioRef.current;
       if (!videoEl || !audioEl) return;
@@ -357,22 +357,50 @@ export default function PlayerView({
       if (!videoEl) return undefined;
 
       const offlineSrc = videoData.offlineBlobUrl;
+      const directSrc = videoData.directStreamUrl;
+      const liveHlsSrc = videoData.liveHlsUrl;
       const isLiveHlsOnly =
         !offlineSrc &&
-        videoData.streams?.videoWithAudio?.protocol === 'm3u8_native' &&
-        videoData.hlsUrl;
+        !directSrc &&
+        (Boolean(liveHlsSrc) ||
+          (videoData.streams?.videoWithAudio?.protocol === 'm3u8_native' && Boolean(videoData.hlsUrl)));
+      const hlsTargetUrl = liveHlsSrc || videoData.hlsUrl;
 
       setBuffering(true);
 
-      if (isLiveHlsOnly && Hls.isSupported()) {
+      if (isLiveHlsOnly && hlsTargetUrl && Hls.isSupported()) {
         const hls = new Hls({ enableWorker: true, maxBufferLength: 30 });
         hlsRef.current = hls;
-        hls.loadSource(videoData.hlsUrl);
+        hls.loadSource(hlsTargetUrl);
         hls.attachMedia(videoEl);
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           setBuffering(false);
           videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
         });
+        hls.on(Hls.Events.ERROR, (_ev, data) => {
+          if (data?.fatal) {
+            setBuffering(false);
+            showToast('Este canal no respondió. Prueba otro canal de la lista.');
+          }
+        });
+      } else if (isLiveHlsOnly && hlsTargetUrl) {
+        // Fallback nativo para Safari/iOS
+        videoEl.src = hlsTargetUrl;
+        videoEl.addEventListener('loadedmetadata', () => setBuffering(false), { once: true });
+        videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+      } else if (directSrc) {
+        // Película local del Xiaomi (/api/local-stream/:filename) con soporte nativo 206 Range
+        hdOffsetRef.current = 0;
+        videoEl.src = directSrc;
+        const onLoaded = () => {
+          if (resumeAt > 0) {
+            try { videoEl.currentTime = resumeAt; } catch {}
+          }
+          videoEl.playbackRate = playbackRate;
+          setBuffering(false);
+        };
+        videoEl.addEventListener('loadedmetadata', onLoaded, { once: true });
+        videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
       } else {
         const isHdRemux = !offlineSrc && ffmpegAvailable && (videoQuality === '720' || videoQuality === '1080');
         const startAt = isHdRemux ? Math.floor(resumeAt) : 0;
@@ -506,6 +534,8 @@ export default function PlayerView({
       mode === 'video' &&
       !bgHandoffRef.current &&
       !videoData.offlineBlobUrl &&
+      !videoData.directStreamUrl &&
+      !videoData.liveHlsUrl &&
       ffmpegAvailable &&
       (videoQuality === '720' || videoQuality === '1080');
 
@@ -532,6 +562,8 @@ export default function PlayerView({
       mode === 'video' &&
       !bgHandoffRef.current &&
       !videoData?.offlineBlobUrl &&
+      !videoData?.directStreamUrl &&
+      !videoData?.liveHlsUrl &&
       ffmpegAvailable &&
       (videoQuality === '720' || videoQuality === '1080');
     const t = (el.currentTime || 0) + (isHdRemux ? hdOffsetRef.current : 0);
@@ -800,6 +832,25 @@ export default function PlayerView({
                     onEnded={handleMediaEnded}
                     onError={handleMediaError}
                   />
+                  {videoData?.isLiveTv && (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        top: 14,
+                        right: 14,
+                        padding: '4px 10px',
+                        borderRadius: 999,
+                        background: 'var(--accent)',
+                        color: '#ffffff',
+                        fontSize: '0.72rem',
+                        fontWeight: 800,
+                        letterSpacing: '0.04em',
+                        pointerEvents: 'none',
+                      }}
+                    >
+                      ● EN VIVO
+                    </div>
+                  )}
                   {buffering && (
                     <div
                       style={{
@@ -827,7 +878,7 @@ export default function PlayerView({
               </div>
 
               {/* Barra táctil de línea de tiempo + -10s / +10s para control preciso en móvil */}
-              {mode === 'video' && videoData && (
+              {mode === 'video' && videoData && !videoData.isLiveTv && (
                 <div
                   style={{
                     display: 'flex',

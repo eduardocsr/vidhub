@@ -9,6 +9,7 @@ import PlayerView from './components/PlayerView';
 import SettingsSheet from './components/SettingsSheet';
 import PinLockOverlay from './components/PinLockOverlay';
 import ModeSplash from './components/ModeSplash';
+import CinemaView from './components/CinemaView';
 import { QuickAddSheet, CollectionPickerSheet } from './components/Modals';
 import { api, getDefaultServerUrl, setServerUrl, fetchSponsorSegments } from './services/api';
 import {
@@ -438,10 +439,10 @@ export default function App() {
   }, [serverUrl, homeFilters, personalizedSeedsKey, followedChannels]);
 
   useEffect(() => {
-    if (homeFilter !== 'Sin ver') {
+    if (appExperience !== 'cinema' && homeFilter !== 'Sin ver') {
       loadHomeCategory(homeFilter, serverUrl);
     }
-  }, [homeFilter, serverUrl, personalizedSeedsKey, loadHomeCategory]);
+  }, [appExperience, homeFilter, serverUrl, personalizedSeedsKey, loadHomeCategory]);
 
   // Temporizador de apagado automático
   useEffect(() => {
@@ -657,7 +658,7 @@ export default function App() {
 
   // Pre-carga inteligente en segundo plano de los próximos 2 videos (priorizando la cola del usuario)
   useEffect(() => {
-    if (!currentVideoData?.id || currentVideoData.offlineBlobUrl) {
+    if (!currentVideoData?.id || currentVideoData.offlineBlobUrl || currentVideoData.isLiveTv || currentVideoData.isLocalMovie) {
       return undefined;
     }
     const startIdx = currentQueueIdx !== -1 ? currentQueueIdx + 1 : 0;
@@ -1052,17 +1053,55 @@ export default function App() {
   const isInAnyCol = (videoId) =>
     collections.some((c) => c.items.some((i) => i.id === videoId));
 
+  const handlePlayLiveTv = (channel) => {
+    if (!channel?.url) return;
+    setPlayerMode('video');
+    setSponsorSegments([]);
+    setCurrentVideoData({
+      id: channel.id,
+      title: channel.name,
+      channel: `TV en Vivo · ${channel.group || 'General'}`,
+      thumbnail: channel.logo || null,
+      liveHlsUrl: channel.url,
+      isLiveTv: true,
+    });
+    setPlayerExpanded(true);
+    showToast(`Conectando canal: ${channel.name}`);
+  };
+
+  const handlePlayLocalMovie = (movie) => {
+    if (!movie?.filename) return;
+    setPlayerMode('video');
+    setSponsorSegments([]);
+    setCurrentVideoData({
+      id: movie.id,
+      title: movie.title,
+      channel: `Mi Xiaomi · ${movie.ext} (${movie.sizeMb} MB)`,
+      thumbnail: null,
+      directStreamUrl: api.getLocalStreamUrl(movie.filename, serverUrl),
+      isLocalMovie: true,
+    });
+    setPlayerExpanded(true);
+    showToast(`Reproduciendo desde tu Xiaomi: ${movie.title}`);
+  };
+
   const handleSelectExperience = (nextExp, persistChoice = true) => {
     setAppExperience(nextExp);
     setPlayerMode(nextExp === 'music' ? 'audio' : 'video');
     setHomeFilter('Para ti');
+    if (nextExp === 'cinema') {
+      setActiveTab('home');
+      setPlayerExpanded(false);
+    }
     if (persistChoice) {
       localStorage.setItem('vidhub_experience', nextExp);
     }
     showToast(
       nextExp === 'music'
         ? 'VidHub Music activo · Carga rápida y segundo plano'
-        : 'VidHub Video activo · Experiencia completa'
+        : nextExp === 'cinema'
+          ? 'VidHub Cine & TV activo · Películas, TV en vivo y Xiaomi'
+          : 'VidHub Video activo · Experiencia completa'
     );
   };
 
@@ -1207,7 +1246,20 @@ export default function App() {
         {!playerExpanded && (
           <>
             {/* 1. INICIO */}
-            {activeTab === 'home' && (
+            {activeTab === 'home' && appExperience === 'cinema' && (
+              <CinemaView
+                serverUrl={serverUrl}
+                onPlayMovie={(movie, list) => {
+                  setPlayerMode('video');
+                  handlePlayVideo(movie, list);
+                }}
+                onPlayLiveChannel={handlePlayLiveTv}
+                onPlayLocalMovie={handlePlayLocalMovie}
+                showToast={showToast}
+              />
+            )}
+
+            {activeTab === 'home' && appExperience !== 'cinema' && (
               <div>
                 <div className="pills-row">
                   {homeFilters.map((f) => (

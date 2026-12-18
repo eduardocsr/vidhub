@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sun, Moon, Settings, Timer, Film, Headphones } from 'lucide-react';
+import { Sun, Moon, Settings, Timer, Film, Headphones, Clapperboard } from 'lucide-react';
 
 export default function Header({
   theme,
@@ -28,6 +28,9 @@ export default function Header({
             <h1 className="brand-title">VidHub</h1>
             {appExperience === 'music' && (
               <span style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--accent)' }}>Music</span>
+            )}
+            {appExperience === 'cinema' && (
+              <span style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--accent)' }}>Cine</span>
             )}
           </button>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -76,6 +79,14 @@ export default function Header({
             >
               <Headphones size={13} />
               <span className="hide-mobile-text">Música</span>
+            </button>
+            <button
+              onClick={() => onChangeExperience('cinema')}
+              className={`exp-pill ${appExperience === 'cinema' ? 'active' : ''}`}
+              title="Interfaz Cine & TV (Películas, IPTV y Xiaomi)"
+            >
+              <Clapperboard size={13} />
+              <span className="hide-mobile-text">Cine</span>
             </button>
           </div>
         )}

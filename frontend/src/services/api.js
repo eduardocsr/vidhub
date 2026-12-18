@@ -40,6 +40,11 @@ export const api = {
   search: (q, baseUrl) => requestJson(`/api/search?q=${encodeURIComponent(q)}`, {}, baseUrl),
   getChannel: (handle, baseUrl) => requestJson(`/api/channel?handle=${encodeURIComponent(handle)}`, {}, baseUrl),
   getPlaylist: (url, baseUrl) => requestJson(`/api/playlist?url=${encodeURIComponent(url)}`, {}, baseUrl),
+  getIptv: (url, baseUrl) =>
+    requestJson(url ? `/api/iptv?url=${encodeURIComponent(url)}` : '/api/iptv', {}, baseUrl),
+  getLocalMovies: (baseUrl) => requestJson('/api/local-movies', {}, baseUrl),
+  getLocalStreamUrl: (filename, baseUrl = getDefaultServerUrl()) =>
+    `${baseUrl}/api/local-stream/${encodeURIComponent(filename)}`,
   clearCache: (baseUrl) => requestJson('/api/cache/clear', { method: 'POST' }, baseUrl),
   getVideo: (id, baseUrl) => requestJson(`/api/video/${encodeURIComponent(id)}`, {}, baseUrl),
   updateEngine: (baseUrl) => requestJson('/api/update-engine', { method: 'POST' }, baseUrl),
