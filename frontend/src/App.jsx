@@ -143,6 +143,7 @@ export default function App() {
   const [sleepRemainingMin, setSleepRemainingMin] = useState(null);
   const [pauseSignal, setPauseSignal] = useState(0);
   const [playSignal, setPlaySignal] = useState(0);
+  const [voiceRestoreSignal, setVoiceRestoreSignal] = useState(0);
   const voiceSearchSeqRef = useRef(0);
 
   // Toast
@@ -746,6 +747,11 @@ export default function App() {
     toggleHandsFree,
   } = useHandsFreeVoice({
     onCommand: handleVoiceCommand,
+    onSessionEnd: ({ executed }) => {
+      if (!executed) {
+        setVoiceRestoreSignal((n) => n + 1);
+      }
+    },
     showToast,
   });
 
@@ -1416,6 +1422,8 @@ export default function App() {
           hasPrev={hasPrevInQueue}
           pauseSignal={pauseSignal}
           playSignal={playSignal}
+          voiceDucking={handsFreeActive}
+          voiceRestoreSignal={voiceRestoreSignal}
           showToast={showToast}
         />
 

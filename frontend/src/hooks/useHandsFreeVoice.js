@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-const COMMAND_COOLDOWN_MS = 1800;
-const RESTART_DELAY_MS = 280;
-const NETWORK_RETRY_DELAY_MS = 1200;
+const MAX_LISTEN_MS = 9000;
+const AUDIO_FOCUS_RELEASE_DELAY_MS = 220;
 
-// Variantes fonéticas frecuentes cuando Chrome en español escucha "VidHub"
 const WAKE_WORD_REGEX =
   /(?:^|\s)(?:(?:oye|ok)\s+)?(?:vid\s*hub|vidhap|vidhab|vid\s*app|vidap|bit\s*hub|bithub|beat\s*hub|big\s*hub|bid\s*hub|bidhub|vidja)\b\s*(.*)$/i;
 
 const ACTION_VERBS_REGEX =
-  /^(?:ponme|pon|poner|reproduce|reproducir|busca|buscar|escuchar|quiero\s+escuchar)\s+(.+)$/i;
+  /^(?:ponme|pon|poner|reproduce|reproducir|busca|buscar|escuchar|quiero\s+escuchar|quiero\s+oir|oir)\s+(.+)$/i;
 
 function normalizeText(text = '') {
   return String(text)
@@ -34,7 +32,7 @@ function sliceAfterWords(originalText, wordCount) {
 }
 
 function matchControlCommand(normPhrase, rawTranscript) {
-  if (/^(?:pausa|pausar|detener|deten|para|parar|stop|silencio)$/.test(normPhrase)) {
+  if (/^(?:pausa|pausar|pon\s+pausa|poner\s+pausa|detener|deten|para|parar|stop|silencio)$/.test(normPhrase)) {
     return { type: 'pause', raw: rawTranscript };
   }
   if (
@@ -58,8 +56,10 @@ function matchControlCommand(normPhrase, rawTranscript) {
 }
 
 /**
- * Interpreta comandos por palabra clave ("VidHub ...") incluso si hay letras de música antes,
- * y también comandos directos claros ("pon ...", "reproduce", "pausa", "busca ...", "siguiente").
+ * Parsea la frase capturada al tocar el micrófono:
+ * - Si empieza/contiene "VidHub ...", limpia el prefijo.
+ * - Detecta controles: pausa, reproduce/continuar/play, siguiente, anterior.
+ * - Detecta búsqueda con verbo ("pon ...", "busca ...", "reproduce ...") O directamente el nombre de la canción/artista.
  */
 export function parseHandsFreeCommand(rawTranscript = '') {
   const cleanOriginal = String(rawTranscript || '').trim();
@@ -68,106 +68,100 @@ export function parseHandsFreeCommand(rawTranscript = '') {
   const norm = normalizeText(cleanOriginal);
   if (!norm) return null;
 
-  // 1. Si contiene la palabra clave "VidHub" (en cualquier parte de la frase, ignorando música previa)
+  let workingNorm = norm;
+  let workingOriginal = cleanOriginal;
+
+  // 1. Si dijo "VidHub ...", usar todo lo que sigue después
   const wakeMatch = WAKE_WORD_REGEX.exec(norm);
   if (wakeMatch) {
     const afterWakeNorm = String(wakeMatch[1] || '').trim();
     if (!afterWakeNorm) return null;
 
-    const control = matchControlCommand(afterWakeNorm, cleanOriginal);
-    if (control) return control;
-
-    // Extraer texto original posterior a la palabra clave para preservar tildes/mayúsculas
-    const origMatch = WAKE_WORD_REGEX.exec(
-      cleanOriginal.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    );
-    const totalWordsBeforeWake = origMatch
+    const origNoAccents = cleanOriginal.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const origMatch = WAKE_WORD_REGEX.exec(origNoAccents);
+    const wordsBefore = origMatch
       ? cleanOriginal
           .slice(0, origMatch.index + origMatch[0].length - (origMatch[1]?.length || 0))
           .trim()
           .split(/\s+/)
           .filter(Boolean).length
       : 0;
-    const afterWakeOriginal = sliceAfterWords(cleanOriginal, totalWordsBeforeWake) || afterWakeNorm;
 
-    // Si tras "VidHub" viene un verbo ("VidHub pon Maluma", "VidHub busca Shakira", "VidHub reproduce...")
-    const verbMatch = ACTION_VERBS_REGEX.exec(afterWakeNorm);
-    if (verbMatch) {
-      const verbWords = afterWakeNorm
-        .slice(0, afterWakeNorm.length - verbMatch[1].length)
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean).length;
-      const query = sliceAfterWords(afterWakeOriginal, verbWords) || verbMatch[1].trim();
-      if (query.length >= 2) {
-        return { type: 'playQuery', query, raw: cleanOriginal };
-      }
-      return null;
-    }
+    workingNorm = afterWakeNorm;
+    workingOriginal = sliceAfterWords(cleanOriginal, wordsBefore) || afterWakeNorm;
+  }
 
-    if (afterWakeOriginal.length >= 2) {
-      return { type: 'playQuery', query: afterWakeOriginal, raw: cleanOriginal };
+  // 2. Comandos de control exactos
+  const control = matchControlCommand(workingNorm, cleanOriginal);
+  if (control) return control;
+
+  // 3. Quitar verbos iniciales ("pon ", "reproduce ", "busca ", etc.) si los usó
+  const verbMatch = ACTION_VERBS_REGEX.exec(workingNorm);
+  if (verbMatch) {
+    const verbWords = workingNorm
+      .slice(0, workingNorm.length - verbMatch[1].length)
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean).length;
+    const query = sliceAfterWords(workingOriginal, verbWords) || verbMatch[1].trim();
+    if (query.length >= 2) {
+      return { type: 'playQuery', query, raw: cleanOriginal };
     }
     return null;
   }
 
-  // 2. Sin "VidHub": aceptar comandos exactos de control ("pausa", "reproduce", "continuar", "siguiente", "anterior")
-  const directControl = matchControlCommand(norm, cleanOriginal);
-  if (directControl) return directControl;
-
-  // 3. Sin "VidHub": aceptar prefijos directos al inicio ("pon ...", "reproduce ...", "busca ...")
-  const directVerbMatch = ACTION_VERBS_REGEX.exec(norm);
-  if (directVerbMatch) {
-    const verbWords = norm
-      .slice(0, norm.length - directVerbMatch[1].length)
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean).length;
-    const query = sliceAfterWords(cleanOriginal, verbWords) || directVerbMatch[1].trim();
-    if (query.length >= 2) {
-      return { type: 'playQuery', query, raw: cleanOriginal };
-    }
+  // 4. Nombre directo de canción o artista (ya que el usuario tocó el micrófono para pedir algo)
+  if (workingOriginal.length >= 2) {
+    return { type: 'playQuery', query: workingOriginal, raw: cleanOriginal };
   }
 
   return null;
 }
 
 /**
- * Hook de Modo Manos Libres por Voz (escucha continua) usando Web Speech API nativa.
- * - En Chrome Android usa sesiones cortas auto-reiniciables (`continuous = false` + reinicio en `onend`)
- *   para evitar el bloqueo de Chromium Android tras el primer comando.
- * - Cooldown de 1.8s para evitar ejecuciones duplicadas.
- * - Limpieza garantizada al desactivar o desmontar.
+ * Hook de Control por Voz inteligente (un toque para hablar):
+ * - Baja el volumen mientras escucha (evita que la música tape tu voz).
+ * - Muestra transcripción en vivo (`interimResults = true`) para feedback inmediato.
+ * - Cierra por completo `SpeechRecognition` ANTES de ejecutar el comando, evitando que Android AudioFocus
+ *   vuelva a pausar la reproducción en bucle.
  */
-export function useHandsFreeVoice({ onCommand, showToast }) {
+export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
   const [active, setActive] = useState(false);
   const [listening, setListening] = useState(false);
-  const [lastHeard, setLastHeard] = useState('');
+  const [liveTranscript, setLiveTranscript] = useState('');
 
-  const enabledRef = useRef(false);
   const recognitionRef = useRef(null);
-  const restartTimerRef = useRef(null);
-  const feedbackTimerRef = useRef(null);
-  const lastCommandAtRef = useRef(0);
-  const lastErrorWasNetworkRef = useRef(false);
+  const listenTimeoutRef = useRef(null);
+  const execDelayTimerRef = useRef(null);
+  const feedbackClearTimerRef = useRef(null);
+  const latestTranscriptRef = useRef('');
+  const commandDispatchedRef = useRef(false);
+  const sessionOpenRef = useRef(false);
+
   const onCommandRef = useRef(onCommand);
+  const onSessionEndRef = useRef(onSessionEnd);
   const showToastRef = useRef(showToast);
 
   onCommandRef.current = onCommand;
+  onSessionEndRef.current = onSessionEnd;
   showToastRef.current = showToast;
 
   const clearTimers = useCallback(() => {
-    if (restartTimerRef.current) {
-      clearTimeout(restartTimerRef.current);
-      restartTimerRef.current = null;
+    if (listenTimeoutRef.current) {
+      clearTimeout(listenTimeoutRef.current);
+      listenTimeoutRef.current = null;
     }
-    if (feedbackTimerRef.current) {
-      clearTimeout(feedbackTimerRef.current);
-      feedbackTimerRef.current = null;
+    if (execDelayTimerRef.current) {
+      clearTimeout(execDelayTimerRef.current);
+      execDelayTimerRef.current = null;
+    }
+    if (feedbackClearTimerRef.current) {
+      clearTimeout(feedbackClearTimerRef.current);
+      feedbackClearTimerRef.current = null;
     }
   }, []);
 
-  const stopRecognitionInstance = useCallback(() => {
+  const destroyRecognition = useCallback(() => {
     const rec = recognitionRef.current;
     recognitionRef.current = null;
     if (rec) {
@@ -185,134 +179,64 @@ export function useHandsFreeVoice({ onCommand, showToast }) {
     }
   }, []);
 
-  const disableHandsFree = useCallback(
-    (toastMessage = null) => {
-      enabledRef.current = false;
-      clearTimers();
-      stopRecognitionInstance();
-      setActive(false);
+  const finishSession = useCallback(
+    ({ executedCommand = null, toastMessage = null } = {}) => {
+      if (listenTimeoutRef.current) {
+        clearTimeout(listenTimeoutRef.current);
+        listenTimeoutRef.current = null;
+      }
+      sessionOpenRef.current = false;
+      destroyRecognition();
       setListening(false);
-      setLastHeard('');
+      setActive(false);
+
       if (toastMessage && showToastRef.current) {
         showToastRef.current(toastMessage);
       }
+
+      if (executedCommand) {
+        const label =
+          executedCommand.type === 'playQuery'
+            ? executedCommand.query
+            : executedCommand.type === 'pause'
+              ? 'Pausa'
+              : executedCommand.type === 'play'
+                ? 'Reproducir'
+                : executedCommand.type === 'next'
+                  ? 'Siguiente'
+                  : 'Anterior';
+        setLiveTranscript(label);
+        if (feedbackClearTimerRef.current) clearTimeout(feedbackClearTimerRef.current);
+        feedbackClearTimerRef.current = setTimeout(() => setLiveTranscript(''), 3000);
+
+        // Esperar ~220ms tras cerrar el micrófono para que Android libere AudioFocus antes de reproducir
+        if (execDelayTimerRef.current) clearTimeout(execDelayTimerRef.current);
+        execDelayTimerRef.current = setTimeout(() => {
+          execDelayTimerRef.current = null;
+          if (onSessionEndRef.current) {
+            onSessionEndRef.current({ executed: true, command: executedCommand });
+          }
+          if (onCommandRef.current) {
+            onCommandRef.current(executedCommand);
+          }
+        }, AUDIO_FOCUS_RELEASE_DELAY_MS);
+      } else {
+        setLiveTranscript('');
+        if (execDelayTimerRef.current) clearTimeout(execDelayTimerRef.current);
+        execDelayTimerRef.current = setTimeout(() => {
+          execDelayTimerRef.current = null;
+          if (onSessionEndRef.current) {
+            onSessionEndRef.current({ executed: false, command: null });
+          }
+        }, AUDIO_FOCUS_RELEASE_DELAY_MS);
+      }
     },
-    [clearTimers, stopRecognitionInstance]
+    [destroyRecognition]
   );
 
-  const startRecognitionSession = useCallback(() => {
-    if (!enabledRef.current) return;
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      disableHandsFree('Tu navegador no soporta reconocimiento de voz (usa Chrome en HTTPS).');
-      return;
-    }
-
-    stopRecognitionInstance();
-
-    try {
-      const rec = new SpeechRec();
-      const isAndroid = /Android/i.test(navigator.userAgent || '');
-      const browserLang = String(navigator.language || '').trim();
-      rec.lang = browserLang.toLowerCase().startsWith('es') ? browserLang : 'es-PE';
-      // En Android Chrome `continuous = true` suele congelarse tras el 1er resultado;
-      // usar `false` + reinicio automático en `onend` mantiene la escucha viva indefinidamente.
-      rec.continuous = !isAndroid;
-      rec.interimResults = false;
-      rec.maxAlternatives = 1;
-      recognitionRef.current = rec;
-      lastErrorWasNetworkRef.current = false;
-
-      rec.onstart = () => {
-        if (!enabledRef.current) return;
-        setListening(true);
-      };
-
-      rec.onresult = (event) => {
-        if (!enabledRef.current) return;
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
-          const result = event.results[i];
-          if (!result || !result.isFinal) continue;
-          const transcript = String(result[0]?.transcript || '').trim();
-          if (!transcript) continue;
-
-          const parsed = parseHandsFreeCommand(transcript);
-          if (!parsed) continue;
-
-          const now = Date.now();
-          if (now - lastCommandAtRef.current < COMMAND_COOLDOWN_MS) {
-            continue;
-          }
-          lastCommandAtRef.current = now;
-
-          const label =
-            parsed.type === 'playQuery'
-              ? parsed.query
-              : parsed.type === 'pause'
-                ? 'Pausa'
-                : parsed.type === 'play'
-                  ? 'Reproducir'
-                  : parsed.type === 'next'
-                    ? 'Siguiente'
-                    : 'Anterior';
-
-          setLastHeard(label);
-          if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-          feedbackTimerRef.current = setTimeout(() => setLastHeard(''), 4000);
-
-          if (onCommandRef.current) {
-            onCommandRef.current(parsed);
-          }
-
-          // En escritorio reiniciar sesión limpia tras comando para evitar acumulación del buffer de voz
-          if (!isAndroid) {
-            try {
-              rec.stop();
-            } catch {}
-          }
-          break;
-        }
-      };
-
-      rec.onerror = (event) => {
-        const code = event?.error;
-        if (code === 'not-allowed' || code === 'service-not-allowed') {
-          disableHandsFree('Permiso de micrófono denegado. Permite el micrófono en Chrome (requiere HTTPS).');
-          return;
-        }
-        if (code === 'audio-capture') {
-          disableHandsFree('No se detectó un micrófono disponible en este dispositivo.');
-          return;
-        }
-        if (code === 'network') {
-          lastErrorWasNetworkRef.current = true;
-        }
-      };
-
-      rec.onend = () => {
-        setListening(false);
-        if (!enabledRef.current) return;
-
-        const delay = lastErrorWasNetworkRef.current ? NETWORK_RETRY_DELAY_MS : RESTART_DELAY_MS;
-        lastErrorWasNetworkRef.current = false;
-        if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
-        restartTimerRef.current = setTimeout(() => {
-          restartTimerRef.current = null;
-          if (enabledRef.current) {
-            startRecognitionSession();
-          }
-        }, delay);
-      };
-
-      rec.start();
-    } catch {
-      disableHandsFree('No se pudo iniciar el micrófono. Verifica que estés en HTTPS.');
-    }
-  }, [disableHandsFree, stopRecognitionInstance]);
-
   const toggleHandsFree = useCallback(() => {
-    if (enabledRef.current) {
-      disableHandsFree('Modo Manos Libres desactivado');
+    if (sessionOpenRef.current) {
+      finishSession({ executedCommand: null });
       return;
     }
 
@@ -323,7 +247,7 @@ export function useHandsFreeVoice({ onCommand, showToast }) {
 
     if (!isSecure) {
       if (showToastRef.current) {
-        showToastRef.current('El Modo Manos Libres requiere HTTPS (o localhost) para usar el micrófono.');
+        showToastRef.current('El control por voz requiere HTTPS (o localhost) para usar el micrófono.');
       }
       return;
     }
@@ -332,32 +256,147 @@ export function useHandsFreeVoice({ onCommand, showToast }) {
       typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
     if (!SpeechRec) {
       if (showToastRef.current) {
-        showToastRef.current('Tu navegador no soporta reconocimiento de voz continuo (usa Chrome en HTTPS).');
+        showToastRef.current('Tu navegador no soporta reconocimiento de voz (usa Chrome en HTTPS).');
       }
       return;
     }
 
-    enabledRef.current = true;
+    clearTimers();
+    destroyRecognition();
+    latestTranscriptRef.current = '';
+    commandDispatchedRef.current = false;
+    sessionOpenRef.current = true;
     setActive(true);
-    if (showToastRef.current) {
-      showToastRef.current('Manos Libres activo · Di "VidHub pon...", "VidHub pausa" o "VidHub reproduce"');
+    setLiveTranscript('');
+
+    try {
+      const rec = new SpeechRec();
+      const browserLang = String(navigator.language || '').trim();
+      rec.lang = browserLang.toLowerCase().startsWith('es') ? browserLang : 'es-PE';
+      rec.continuous = false;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      recognitionRef.current = rec;
+
+      rec.onstart = () => {
+        if (!sessionOpenRef.current) return;
+        setListening(true);
+      };
+
+      rec.onresult = (event) => {
+        if (!sessionOpenRef.current || commandDispatchedRef.current) return;
+
+        let combined = '';
+        let hasFinal = false;
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const res = event.results[i];
+          if (!res || !res[0]) continue;
+          combined += res[0].transcript;
+          if (res.isFinal) hasFinal = true;
+        }
+
+        const clean = combined.trim();
+        if (!clean) return;
+        latestTranscriptRef.current = clean;
+        setLiveTranscript(clean);
+
+        if (hasFinal) {
+          commandDispatchedRef.current = true;
+          const parsed = parseHandsFreeCommand(clean);
+          if (parsed) {
+            finishSession({ executedCommand: parsed });
+          } else {
+            finishSession({
+              executedCommand: null,
+              toastMessage: 'No entendí el comando. Intenta decir el nombre de la canción o "pausa".',
+            });
+          }
+        }
+      };
+
+      rec.onerror = (event) => {
+        if (!sessionOpenRef.current || commandDispatchedRef.current) return;
+        const code = event?.error;
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          commandDispatchedRef.current = true;
+          finishSession({
+            executedCommand: null,
+            toastMessage: 'Permiso de micrófono denegado. Permite el micrófono en Chrome (HTTPS).',
+          });
+          return;
+        }
+        if (code === 'audio-capture') {
+          commandDispatchedRef.current = true;
+          finishSession({
+            executedCommand: null,
+            toastMessage: 'No se detectó micrófono disponible.',
+          });
+          return;
+        }
+        if (code === 'no-speech') {
+          commandDispatchedRef.current = true;
+          finishSession({
+            executedCommand: null,
+            toastMessage: 'No se detectó voz. Toca el micrófono y habla cerca.',
+          });
+          return;
+        }
+        if (code !== 'aborted') {
+          commandDispatchedRef.current = true;
+          finishSession({
+            executedCommand: null,
+            toastMessage: 'Error del micrófono. Intenta de nuevo.',
+          });
+        }
+      };
+
+      rec.onend = () => {
+        if (!sessionOpenRef.current || commandDispatchedRef.current) return;
+        // Si Android cerró la sesión justo después de capturar texto provisional, ejecutar ese texto
+        const fallbackText = latestTranscriptRef.current.trim();
+        commandDispatchedRef.current = true;
+        if (fallbackText) {
+          const parsed = parseHandsFreeCommand(fallbackText);
+          if (parsed) {
+            finishSession({ executedCommand: parsed });
+            return;
+          }
+        }
+        finishSession({ executedCommand: null });
+      };
+
+      listenTimeoutRef.current = setTimeout(() => {
+        if (!sessionOpenRef.current || commandDispatchedRef.current) return;
+        const fallbackText = latestTranscriptRef.current.trim();
+        commandDispatchedRef.current = true;
+        const parsed = fallbackText ? parseHandsFreeCommand(fallbackText) : null;
+        finishSession({
+          executedCommand: parsed,
+          toastMessage: parsed ? null : 'Tiempo de escucha terminado.',
+        });
+      }, MAX_LISTEN_MS);
+
+      rec.start();
+    } catch {
+      finishSession({
+        executedCommand: null,
+        toastMessage: 'No se pudo iniciar el micrófono. Verifica que estés en HTTPS.',
+      });
     }
-    startRecognitionSession();
-  }, [disableHandsFree, startRecognitionSession]);
+  }, [clearTimers, destroyRecognition, finishSession]);
 
   useEffect(() => {
     return () => {
-      enabledRef.current = false;
+      sessionOpenRef.current = false;
       clearTimers();
-      stopRecognitionInstance();
+      destroyRecognition();
     };
-  }, [clearTimers, stopRecognitionInstance]);
+  }, [clearTimers, destroyRecognition]);
 
   return {
     handsFreeActive: active,
     handsFreeListening: listening,
-    handsFreeLastHeard: lastHeard,
+    handsFreeLastHeard: liveTranscript,
     toggleHandsFree,
-    disableHandsFree,
   };
 }

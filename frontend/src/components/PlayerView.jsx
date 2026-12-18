@@ -83,6 +83,8 @@ export default function PlayerView({
   hasPrev = false,
   pauseSignal,
   playSignal,
+  voiceDucking = false,
+  voiceRestoreSignal = 0,
   showToast,
 }) {
   const videoRef = useRef(null);
@@ -101,6 +103,11 @@ export default function PlayerView({
   const bgPreloadTimerRef = useRef(null);
   const lastMediaPosSyncRef = useRef(0);
   const mediaHandlersRef = useRef({});
+  const lastPauseSignalRef = useRef(0);
+  const lastPlaySignalRef = useRef(0);
+  const lastVoiceRestoreSignalRef = useRef(0);
+  const wasPlayingBeforeVoiceRef = useRef(false);
+  const voiceDuckingRef = useRef(false);
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [buffering, setBuffering] = useState(false);
@@ -354,27 +361,80 @@ export default function PlayerView({
     if (audioRef.current) audioRef.current.playbackRate = playbackRate;
   }, [playbackRate, videoData?.id, mode]);
 
-  // Pausar cuando se dispara el temporizador de apagado o comando de voz
+  // Atenuación automática de volumen (8%) mientras escucha el micrófono para que la música no tape la voz
   useEffect(() => {
-    if (!pauseSignal) return;
+    const prev = voiceDuckingRef.current;
+    voiceDuckingRef.current = Boolean(voiceDucking);
+
+    const videoEl = videoRef.current;
+    const audioEl = audioRef.current;
+
+    if (voiceDucking && !prev) {
+      const activeEl = activeMediaEl();
+      wasPlayingBeforeVoiceRef.current = Boolean(
+        isPlayingRef.current || (activeEl && !activeEl.paused)
+      );
+      if (videoEl) videoEl.volume = 0.08;
+      if (audioEl) audioEl.volume = 0.08;
+    } else if (!voiceDucking && prev) {
+      if (videoEl) videoEl.volume = 1;
+      if (audioEl) audioEl.volume = 1;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voiceDucking]);
+
+  // Si se canceló o no se entendió el comando de voz, retomar suavemente si estaba sonando antes
+  useEffect(() => {
+    if (!voiceRestoreSignal || voiceRestoreSignal === lastVoiceRestoreSignalRef.current) return;
+    lastVoiceRestoreSignalRef.current = voiceRestoreSignal;
+
+    if (videoRef.current) videoRef.current.volume = 1;
+    if (audioRef.current) audioRef.current.volume = 1;
+
+    if (wasPlayingBeforeVoiceRef.current && !explicitUserPausedRef.current) {
+      const el = activeMediaEl();
+      if (el && el.paused) {
+        el.play().then(() => setIsPlaying(true)).catch(() => {});
+      }
+    }
+    wasPlayingBeforeVoiceRef.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voiceRestoreSignal]);
+
+  // Pausar cuando se dispara el temporizador de apagado o comando de voz (deduplicado por señal)
+  useEffect(() => {
+    if (!pauseSignal || pauseSignal === lastPauseSignalRef.current) return;
+    lastPauseSignalRef.current = pauseSignal;
+    wasPlayingBeforeVoiceRef.current = false;
     explicitUserPausedRef.current = true;
     lastActivePlayAtRef.current = 0;
     watchdog.markUserPause();
-    if (videoRef.current) videoRef.current.pause();
-    if (audioRef.current) audioRef.current.pause();
+    if (videoRef.current) {
+      videoRef.current.volume = 1;
+      videoRef.current.pause();
+    }
+    if (audioRef.current) {
+      audioRef.current.volume = 1;
+      audioRef.current.pause();
+    }
     setIsPlaying(false);
-  }, [pauseSignal, watchdog.markUserPause]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pauseSignal]);
 
-  // Reanudar cuando se dispara el comando de voz ("continuar" / "play")
+  // Reanudar cuando se dispara el comando de voz ("reproduce" / "continuar" / "play")
   useEffect(() => {
-    if (!playSignal) return;
+    if (!playSignal || playSignal === lastPlaySignalRef.current) return;
+    lastPlaySignalRef.current = playSignal;
+    wasPlayingBeforeVoiceRef.current = false;
     const el = activeMediaEl();
     if (!el) return;
+    el.muted = false;
+    el.volume = 1;
     explicitUserPausedRef.current = false;
     watchdog.markUserPlay();
     el.play().then(() => setIsPlaying(true)).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playSignal, watchdog.markUserPlay]);
+  }, [playSignal]);
 
   // Configurar fuente de reproducción cortando inmediatamente cualquier conexión previa
   useEffect(() => {
@@ -861,6 +921,7 @@ export default function PlayerView({
           watchdog.markUserPlay();
         }}
         onPause={(e) => {
+          if (voiceDuckingRef.current) return;
           setIsPlaying(false);
           watchdog.onMediaPause(e.currentTarget);
         }}
@@ -1037,6 +1098,7 @@ export default function PlayerView({
                       watchdog.markUserPlay();
                     }}
                     onPause={(e) => {
+                      if (voiceDuckingRef.current) return;
                       if (!bgHandoffRef.current) {
                         setIsPlaying(false);
                         // Si el usuario tocó el video (controles nativos) antes de pausar, marcar pausa manual explícita

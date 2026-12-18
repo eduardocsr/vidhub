@@ -104,8 +104,8 @@ export default function Header({
               className={`circle-icon-btn voice-mic-btn ${handsFreeActive ? 'active' : ''}`}
               title={
                 handsFreeActive
-                  ? 'Desactivar Modo Manos Libres'
-                  : 'Activar Manos Libres (di "VidHub pon...", "VidHub pausa", "VidHub reproduce")'
+                  ? 'Cancelar escucha de voz'
+                  : 'Tocar para hablar (baja la música y busca o controla por voz)'
               }
               aria-label="Modo Manos Libres por voz"
               aria-pressed={handsFreeActive}
@@ -148,8 +148,8 @@ export default function Header({
             />
             <span className="voice-live-text">
               {handsFreeLastHeard
-                ? `Entendido: “${handsFreeLastHeard}”`
-                : 'Manos libres · Di "VidHub pon...", "VidHub pausa", "VidHub reproduce" o "VidHub siguiente"'}
+                ? `Escuchando: “${handsFreeLastHeard}”`
+                : 'Escuchando... Di una canción, "pausa", "reproduce" o "siguiente"'}
             </span>
             <button
               onClick={onToggleHandsFree}
