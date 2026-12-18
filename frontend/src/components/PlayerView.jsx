@@ -108,6 +108,7 @@ export default function PlayerView({
   const lastVoiceRestoreSignalRef = useRef(0);
   const wasPlayingBeforeVoiceRef = useRef(false);
   const voiceDuckingRef = useRef(false);
+  const isSwitchingSourceRef = useRef(false);
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [buffering, setBuffering] = useState(false);
@@ -441,15 +442,44 @@ export default function PlayerView({
     if (!videoData?.id) return undefined;
 
     let effectCancelled = false;
+    let switchGuardTimer = null;
+    let playRetryTimer = null;
     const isNewVideo = prevVideoIdRef.current !== videoData.id;
     bgHandoffRef.current = false;
     explicitUserPausedRef.current = false;
     lastActivePlayAtRef.current = 0;
+    isSwitchingSourceRef.current = true;
     watchdog.resetForNewMedia();
     if (bgPreloadTimerRef.current) {
       clearTimeout(bgPreloadTimerRef.current);
       bgPreloadTimerRef.current = null;
     }
+
+    const attemptAutoPlay = (el) => {
+      if (!el || effectCancelled || explicitUserPausedRef.current) return;
+      el.muted = false;
+      el.volume = voiceDuckingRef.current ? 0.08 : 1;
+      el.play()
+        .then(() => {
+          if (!effectCancelled) setIsPlaying(true);
+        })
+        .catch(() => {
+          if (effectCancelled || explicitUserPausedRef.current) return;
+          if (playRetryTimer) clearTimeout(playRetryTimer);
+          playRetryTimer = setTimeout(() => {
+            if (effectCancelled || explicitUserPausedRef.current || !el.paused) return;
+            el.muted = false;
+            el.volume = voiceDuckingRef.current ? 0.08 : 1;
+            el.play()
+              .then(() => {
+                if (!effectCancelled) setIsPlaying(true);
+              })
+              .catch(() => {
+                if (!effectCancelled) setIsPlaying(false);
+              });
+          }, 350);
+        });
+    };
 
     if (isNewVideo) {
       prevVideoIdRef.current = videoData.id;
@@ -472,17 +502,17 @@ export default function PlayerView({
       onClearInitialSeek();
     }
 
-    // Limpiar instancia HLS y abortar conexiones HTTP abiertas del video anterior de inmediato
+    // Limpiar instancia HLS y detener solo el elemento inactivo (evita perder activación autoplay en Chrome Android)
     if (hlsRef.current) {
       hlsRef.current.destroy();
       hlsRef.current = null;
     }
-    if (videoRef.current) {
+    if (mode === 'audio' && videoRef.current) {
       videoRef.current.pause();
       videoRef.current.removeAttribute('src');
       videoRef.current.load();
     }
-    if (audioRef.current) {
+    if (mode !== 'audio' && audioRef.current) {
       audioRef.current.pause();
       audioRef.current.removeAttribute('src');
       audioRef.current.load();
@@ -502,9 +532,10 @@ export default function PlayerView({
         }
         audioEl.playbackRate = playbackRate;
         setBuffering(false);
+        attemptAutoPlay(audioEl);
       };
       audioEl.addEventListener('loadedmetadata', onLoaded, { once: true });
-      audioEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+      attemptAutoPlay(audioEl);
     } else {
       const videoEl = videoRef.current;
       if (!videoEl) return undefined;
@@ -539,7 +570,7 @@ export default function PlayerView({
               hls.on(Hls.Events.MANIFEST_PARSED, () => {
                 if (effectCancelled) return;
                 setBuffering(false);
-                videoRef.current?.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+                attemptAutoPlay(videoRef.current);
               });
               hls.on(Hls.Events.ERROR, (_ev, data) => {
                 if (data?.fatal) {
@@ -557,7 +588,7 @@ export default function PlayerView({
               // Fallback nativo para Safari/iOS
               videoRef.current.src = hlsTargetUrl;
               videoRef.current.addEventListener('loadedmetadata', () => setBuffering(false), { once: true });
-              videoRef.current.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+              attemptAutoPlay(videoRef.current);
             }
           })
           .catch(() => {
@@ -576,9 +607,10 @@ export default function PlayerView({
           }
           videoEl.playbackRate = playbackRate;
           setBuffering(false);
+          attemptAutoPlay(videoEl);
         };
         videoEl.addEventListener('loadedmetadata', onLoaded, { once: true });
-        videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+        attemptAutoPlay(videoEl);
       } else {
         const isHdRemux = !offlineSrc && ffmpegAvailable && (videoQuality === '720' || videoQuality === '1080');
         const startAt = isHdRemux ? Math.floor(resumeAt) : 0;
@@ -598,9 +630,10 @@ export default function PlayerView({
           }
           videoEl.playbackRate = playbackRate;
           setBuffering(false);
+          attemptAutoPlay(videoEl);
         };
         videoEl.addEventListener('loadedmetadata', onLoaded, { once: true });
-        videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+        attemptAutoPlay(videoEl);
 
         // Diferir preload de <audio> para relevo en segundo plano: así el video recibe 100% del ancho de banda al arrancar
         const targetId = videoData.id;
@@ -614,8 +647,15 @@ export default function PlayerView({
       }
     }
 
+    switchGuardTimer = setTimeout(() => {
+      isSwitchingSourceRef.current = false;
+    }, 200);
+
     return () => {
       effectCancelled = true;
+      isSwitchingSourceRef.current = false;
+      if (switchGuardTimer) clearTimeout(switchGuardTimer);
+      if (playRetryTimer) clearTimeout(playRetryTimer);
       if (bgPreloadTimerRef.current) {
         clearTimeout(bgPreloadTimerRef.current);
         bgPreloadTimerRef.current = null;
@@ -921,7 +961,7 @@ export default function PlayerView({
           watchdog.markUserPlay();
         }}
         onPause={(e) => {
-          if (voiceDuckingRef.current) return;
+          if (voiceDuckingRef.current || isSwitchingSourceRef.current) return;
           setIsPlaying(false);
           watchdog.onMediaPause(e.currentTarget);
         }}
@@ -1098,7 +1138,7 @@ export default function PlayerView({
                       watchdog.markUserPlay();
                     }}
                     onPause={(e) => {
-                      if (voiceDuckingRef.current) return;
+                      if (voiceDuckingRef.current || isSwitchingSourceRef.current) return;
                       if (!bgHandoffRef.current) {
                         setIsPlaying(false);
                         // Si el usuario tocó el video (controles nativos) antes de pausar, marcar pausa manual explícita
