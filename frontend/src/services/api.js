@@ -4,14 +4,15 @@ export function getDefaultServerUrl() {
   const saved = localStorage.getItem(STORAGE_KEY);
   if (saved) return saved.replace(/\/+$/, '');
 
-  // Si la app se sirve directamente desde el puerto 3001 de Termux/Tailscale, usar el mismo origen
-  if (typeof window !== 'undefined' && window.location.port === '3001') {
-    return window.location.origin;
-  }
-
-  // Si se abre en red local/Tailscale en puerto de Vite (5173), usar el mismo host con puerto 3001
-  if (typeof window !== 'undefined' && window.location.hostname) {
-    return `http://${window.location.hostname}:3001`;
+  if (typeof window !== 'undefined') {
+    // En desarrollo con Vite (5173 / 4173), apuntar al backend en el puerto 3001 del mismo host
+    if (window.location.port === '5173' || window.location.port === '4173') {
+      return `http://${window.location.hostname}:3001`;
+    }
+    // En producción (puerto 3001, HTTPS / Cloudflare Tunnel / dominio propio), usar el mismo origen
+    if (window.location.origin && window.location.origin.startsWith('http')) {
+      return window.location.origin;
+    }
   }
 
   return 'http://localhost:3001';
