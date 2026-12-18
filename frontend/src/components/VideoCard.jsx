@@ -8,6 +8,7 @@ export function VideoCard({
   isFavorite = false,
   inAnyCollection = false,
   onPlay,
+  onPrefetch,
   onToggleFavorite,
   onOpenCollectionPicker,
   onOpenChannel,
@@ -16,7 +17,11 @@ export function VideoCard({
   const chKey = getChannelKey(video);
 
   return (
-    <article className="video-card" onClick={() => onPlay(video)}>
+    <article
+      className="video-card"
+      onPointerDown={() => onPrefetch && onPrefetch(video)}
+      onClick={() => onPlay(video)}
+    >
       <div className="thumb-wrap">
         {video.thumbnail ? (
           <img
@@ -92,12 +97,17 @@ export function CompactVideoRow({
   watchedPct = 0,
   inAnyCollection = false,
   onPlay,
+  onPrefetch,
   onAction,
   actionIcon = 'plus',
   subtitleExtra = null,
 }) {
   return (
-    <div className="compact-card" onClick={() => onPlay(video)}>
+    <div
+      className="compact-card"
+      onPointerDown={() => onPrefetch && onPrefetch(video)}
+      onClick={() => onPlay(video)}
+    >
       <div className="compact-thumb">
         {video.thumbnail && <img src={video.thumbnail} alt={video.title} loading="lazy" />}
         {watchedPct > 0 && (
@@ -170,11 +180,16 @@ export function MusicCard({
   video,
   isFavorite = false,
   onPlay,
+  onPrefetch,
   onToggleFavorite,
   onOpenCollectionPicker,
 }) {
   return (
-    <article className="music-card" onClick={() => onPlay(video)}>
+    <article
+      className="music-card"
+      onPointerDown={() => onPrefetch && onPrefetch(video)}
+      onClick={() => onPlay(video)}
+    >
       <div className="music-cover-wrap">
         {video.thumbnail ? (
           <img src={video.thumbnail} alt={video.title} className="music-cover-img" loading="lazy" />

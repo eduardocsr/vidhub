@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import Hls from 'hls.js';
 import {
   ChevronDown,
   PictureInPicture2,
@@ -27,10 +26,12 @@ import {
   ListMusic,
   Sparkles,
   FileText,
+  RefreshCw,
 } from 'lucide-react';
 import { formatDuration, formatCompactCount, getChannelKey } from '../utils/format';
 import { api, fetchSyncedLyrics } from '../services/api';
 import { CompactVideoRow } from './VideoCard';
+import { useMediaWatchdog } from '../hooks/useMediaWatchdog';
 
 export default function PlayerView({
   serverUrl,
@@ -64,6 +65,7 @@ export default function PlayerView({
   onRemoveFromQueue,
   onClearUserQueue,
   onPlayVideo,
+  onPrefetchVideo,
   autoPlayNext = true,
   onToggleAutoPlayNext,
   repeatMode = 'off', // 'off' | 'all' | 'one'
@@ -88,12 +90,14 @@ export default function PlayerView({
   const savedTimeRef = useRef(0);
   const lastSkippedRef = useRef(-1);
   const prevVideoIdRef = useRef(null);
-  const mediaRetryRef = useRef(0);
   const bgHandoffRef = useRef(false);
   const isPlayingRef = useRef(false);
   const lastActivePlayAtRef = useRef(0);
   const audioUnlockedRef = useRef(false);
   const hdOffsetRef = useRef(0);
+  const bgPreloadTimerRef = useRef(null);
+  const lastMediaPosSyncRef = useRef(0);
+  const mediaHandlersRef = useRef({});
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [buffering, setBuffering] = useState(false);
@@ -169,9 +173,64 @@ export default function PlayerView({
     return mode === 'audio' ? audioRef.current : videoRef.current;
   };
 
+  const isHdRemuxActive = () =>
+    Boolean(
+      mode === 'video' &&
+        !bgHandoffRef.current &&
+        videoData?.id &&
+        !videoData.offlineBlobUrl &&
+        !videoData.directStreamUrl &&
+        !videoData.liveHlsUrl &&
+        ffmpegAvailable &&
+        (videoQuality === '720' || videoQuality === '1080')
+    );
+
+  const watchdog = useMediaWatchdog({
+    videoId: videoData?.id || null,
+    mode,
+    isOfflineBlob: Boolean(videoData?.offlineBlobUrl),
+    isLiveTv: Boolean(videoData?.isLiveTv),
+    playbackRate,
+    getActiveElement: activeMediaEl,
+    getHlsInstance: () => hlsRef.current,
+    isHdRemuxActive,
+    getAbsoluteTime: (el) => {
+      const raw = el ? el.currentTime || 0 : 0;
+      const offset = isHdRemuxActive() ? hdOffsetRef.current : 0;
+      return raw + offset || savedTimeRef.current || 0;
+    },
+    buildHdRemuxUrl: (startSec) =>
+      videoData?.id
+        ? api.getStreamUrl(videoData.id, 'video', serverUrl, {
+            quality: videoQuality,
+            start: startSec,
+          })
+        : '',
+    setHdOffset: (sec) => {
+      hdOffsetRef.current = sec;
+    },
+    isBgHandoff: () => bgHandoffRef.current,
+    onStatusChange: ({ buffering: nextBuf, playing: nextPlaying }) => {
+      if (typeof nextBuf === 'boolean') setBuffering(nextBuf);
+      if (typeof nextPlaying === 'boolean') setIsPlaying(nextPlaying);
+    },
+    showToast,
+  });
+
+  const syncMediaSessionPlaybackState = (state) => {
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.playbackState = state;
+      } catch {
+        // Algunos navegadores ignoran playbackState
+      }
+    }
+  };
+
   useEffect(() => {
     isPlayingRef.current = isPlaying;
-  }, [isPlaying]);
+    syncMediaSessionPlaybackState(videoData?.id ? (isPlaying ? 'playing' : 'paused') : 'none');
+  }, [isPlaying, videoData?.id]);
 
   // Desbloquear <audio> en el primer toque del usuario para que Chrome Android permita reproducir en segundo plano al salir
   useEffect(() => {
@@ -288,18 +347,25 @@ export default function PlayerView({
   // Pausar cuando se dispara el temporizador de apagado
   useEffect(() => {
     if (!pauseSignal) return;
+    watchdog.markUserPause();
     if (videoRef.current) videoRef.current.pause();
     if (audioRef.current) audioRef.current.pause();
     setIsPlaying(false);
-  }, [pauseSignal]);
+  }, [pauseSignal, watchdog.markUserPause]);
 
   // Configurar fuente de reproducción cortando inmediatamente cualquier conexión previa
   useEffect(() => {
     if (!videoData?.id) return undefined;
 
+    let effectCancelled = false;
     const isNewVideo = prevVideoIdRef.current !== videoData.id;
-    mediaRetryRef.current = 0;
     bgHandoffRef.current = false;
+    watchdog.resetForNewMedia();
+    if (bgPreloadTimerRef.current) {
+      clearTimeout(bgPreloadTimerRef.current);
+      bgPreloadTimerRef.current = null;
+    }
+
     if (isNewVideo) {
       prevVideoIdRef.current = videoData.id;
       savedTimeRef.current = 0;
@@ -343,11 +409,13 @@ export default function PlayerView({
 
       const src = videoData.offlineBlobUrl || api.getStreamUrl(videoData.id, 'audio', serverUrl);
       setBuffering(true);
+      audioEl.preload = 'auto';
       audioEl.src = src;
       const onLoaded = () => {
         if (resumeAt > 0) {
           try { audioEl.currentTime = resumeAt; } catch {}
         }
+        audioEl.playbackRate = playbackRate;
         setBuffering(false);
       };
       audioEl.addEventListener('loadedmetadata', onLoaded, { once: true });
@@ -368,29 +436,54 @@ export default function PlayerView({
 
       setBuffering(true);
 
-      if (isLiveHlsOnly && hlsTargetUrl && Hls.isSupported()) {
-        const hls = new Hls({ enableWorker: true, maxBufferLength: 30 });
-        hlsRef.current = hls;
-        hls.loadSource(hlsTargetUrl);
-        hls.attachMedia(videoEl);
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          setBuffering(false);
-          videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
-        });
-        hls.on(Hls.Events.ERROR, (_ev, data) => {
-          if (data?.fatal) {
+      if (isLiveHlsOnly && hlsTargetUrl) {
+        // Carga dinámica de hls.js/light solo cuando realmente se reproduce TV en vivo / HLS
+        import('hls.js/light')
+          .then(({ default: Hls }) => {
+            if (effectCancelled || !videoRef.current) return;
+            if (Hls.isSupported()) {
+              const hls = new Hls({
+                enableWorker: true,
+                maxBufferLength: 30,
+                maxMaxBufferLength: 60,
+                backBufferLength: 20,
+              });
+              hlsRef.current = hls;
+              hls.loadSource(hlsTargetUrl);
+              hls.attachMedia(videoRef.current);
+              hls.on(Hls.Events.MANIFEST_PARSED, () => {
+                if (effectCancelled) return;
+                setBuffering(false);
+                videoRef.current?.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+              });
+              hls.on(Hls.Events.ERROR, (_ev, data) => {
+                if (data?.fatal) {
+                  if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                    hls.startLoad();
+                  } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                    hls.recoverMediaError();
+                  } else {
+                    setBuffering(false);
+                    showToast('Este canal no respondió. Prueba otro canal de la lista.');
+                  }
+                }
+              });
+            } else {
+              // Fallback nativo para Safari/iOS
+              videoRef.current.src = hlsTargetUrl;
+              videoRef.current.addEventListener('loadedmetadata', () => setBuffering(false), { once: true });
+              videoRef.current.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+            }
+          })
+          .catch(() => {
+            if (effectCancelled) return;
             setBuffering(false);
-            showToast('Este canal no respondió. Prueba otro canal de la lista.');
-          }
-        });
-      } else if (isLiveHlsOnly && hlsTargetUrl) {
-        // Fallback nativo para Safari/iOS
-        videoEl.src = hlsTargetUrl;
-        videoEl.addEventListener('loadedmetadata', () => setBuffering(false), { once: true });
-        videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+            showToast('No se pudo inicializar el motor HLS para este canal.');
+          });
       } else if (directSrc) {
         // Película local del Xiaomi (/api/local-stream/:filename) con soporte nativo 206 Range
         hdOffsetRef.current = 0;
+        videoEl.preload = 'auto';
         videoEl.src = directSrc;
         const onLoaded = () => {
           if (resumeAt > 0) {
@@ -412,6 +505,7 @@ export default function PlayerView({
             quality: isHdRemux ? videoQuality : '360',
             start: startAt,
           });
+        videoEl.preload = 'auto';
         videoEl.src = streamSrc;
         const onLoaded = () => {
           if (!isHdRemux && resumeAt > 0) {
@@ -423,15 +517,24 @@ export default function PlayerView({
         videoEl.addEventListener('loadedmetadata', onLoaded, { once: true });
         videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
 
-        // Dejar lista la cabecera del audio (preload=metadata) para relevo instantáneo al salir de la pantalla en Samsung
-        if (audioRef.current) {
-          audioRef.current.preload = 'metadata';
-          audioRef.current.src = offlineSrc || api.getStreamUrl(videoData.id, 'audio', serverUrl);
-        }
+        // Diferir preload de <audio> para relevo en segundo plano: así el video recibe 100% del ancho de banda al arrancar
+        const targetId = videoData.id;
+        bgPreloadTimerRef.current = setTimeout(() => {
+          if (effectCancelled || !audioRef.current || prevVideoIdRef.current !== targetId) return;
+          if (!audioRef.current.getAttribute('src')) {
+            audioRef.current.preload = 'metadata';
+            audioRef.current.src = offlineSrc || api.getStreamUrl(targetId, 'audio', serverUrl);
+          }
+        }, 2800);
       }
     }
 
     return () => {
+      effectCancelled = true;
+      if (bgPreloadTimerRef.current) {
+        clearTimeout(bgPreloadTimerRef.current);
+        bgPreloadTimerRef.current = null;
+      }
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -440,9 +543,40 @@ export default function PlayerView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoData?.id, videoData?.offlineBlobUrl, mode, serverUrl, videoQuality, ffmpegAvailable]);
 
-  // Integración Media Session API (Controles en pantalla bloqueada en Android / iOS / Windows)
+  // Mantener referencias frescas para los handlers de Media Session (evita closures obsoletos)
+  mediaHandlersRef.current = {
+    play: () => {
+      watchdog.markUserPlay();
+      const el = activeMediaEl();
+      if (el) el.play().then(() => setIsPlaying(true)).catch(() => {});
+    },
+    pause: () => {
+      watchdog.markUserPause();
+      const el = activeMediaEl();
+      if (el) el.pause();
+      setIsPlaying(false);
+    },
+    seekBy: (delta) => {
+      const target = Math.max(0, (savedTimeRef.current || 0) + delta);
+      const maxD = duration || videoData?.duration || Infinity;
+      seekToTime(Math.min(maxD, target));
+    },
+    seekTo: (time) => {
+      if (Number.isFinite(time)) {
+        seekToTime(Math.max(0, time));
+      }
+    },
+    next: () => {
+      if (hasNext && onPlayNext) onPlayNext();
+    },
+    prev: () => {
+      if (hasPrev && onPlayPrev) onPlayPrev();
+    },
+  };
+
+  // Integración Media Session API (Controles estables en notificación y pantalla bloqueada en Android / iOS / Windows)
   useEffect(() => {
-    if (!videoData || !('mediaSession' in navigator)) return;
+    if (!videoData || !('mediaSession' in navigator)) return undefined;
 
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
@@ -450,38 +584,47 @@ export default function PlayerView({
         artist: videoData.channel || 'VidHub Personal',
         album: mode === 'audio' ? 'VidHub · Segundo Plano' : 'VidHub · Sin Anuncios',
         artwork: videoData.thumbnail
-          ? [{ src: videoData.thumbnail, sizes: '512x512', type: 'image/jpeg' }]
+          ? [
+              { src: videoData.thumbnail, sizes: '256x256', type: 'image/jpeg' },
+              { src: videoData.thumbnail, sizes: '512x512', type: 'image/jpeg' },
+            ]
           : [],
       });
 
-      navigator.mediaSession.setActionHandler('play', () => {
-        const el = activeMediaEl();
-        if (el) el.play();
+      navigator.mediaSession.setActionHandler('play', () => mediaHandlersRef.current.play?.());
+      navigator.mediaSession.setActionHandler('pause', () => mediaHandlersRef.current.pause?.());
+      navigator.mediaSession.setActionHandler('seekbackward', (details) => {
+        mediaHandlersRef.current.seekBy?.(-(details?.seekOffset || 10));
       });
-      navigator.mediaSession.setActionHandler('pause', () => {
-        const el = activeMediaEl();
-        if (el) el.pause();
+      navigator.mediaSession.setActionHandler('seekforward', (details) => {
+        mediaHandlersRef.current.seekBy?.(details?.seekOffset || 10);
       });
-      navigator.mediaSession.setActionHandler('seekbackward', () => {
-        const el = activeMediaEl();
-        if (el) el.currentTime = Math.max(0, el.currentTime - 10);
+      navigator.mediaSession.setActionHandler('seekto', (details) => {
+        if (details && typeof details.seekTime === 'number') {
+          mediaHandlersRef.current.seekTo?.(details.seekTime);
+        }
       });
-      navigator.mediaSession.setActionHandler('seekforward', () => {
-        const el = activeMediaEl();
-        if (el) el.currentTime = Math.min(el.duration || Infinity, el.currentTime + 10);
-      });
-      navigator.mediaSession.setActionHandler('nexttrack', hasNext && onPlayNext ? () => onPlayNext() : null);
-      navigator.mediaSession.setActionHandler('previoustrack', hasPrev && onPlayPrev ? () => onPlayPrev() : null);
+      navigator.mediaSession.setActionHandler('nexttrack', hasNext ? () => mediaHandlersRef.current.next?.() : null);
+      navigator.mediaSession.setActionHandler('previoustrack', hasPrev ? () => mediaHandlersRef.current.prev?.() : null);
     } catch {
       // Algunos navegadores restringen handlers parciales
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [videoData?.id, videoData?.title, mode, hasNext, hasPrev]);
+
+    return () => {
+      try {
+        if (!videoData?.id && 'mediaSession' in navigator) {
+          navigator.mediaSession.playbackState = 'none';
+        }
+      } catch {}
+    };
+  }, [videoData?.id, videoData?.title, videoData?.channel, videoData?.thumbnail, mode, hasNext, hasPrev]);
 
   const handleMediaEnded = () => {
+    watchdog.onMediaEnded();
     if (repeatMode === 'one') {
       const el = activeMediaEl();
       if (el) {
+        watchdog.markUserPlay();
         el.currentTime = 0;
         el.play().then(() => setIsPlaying(true)).catch(() => {});
       }
@@ -493,36 +636,9 @@ export default function PlayerView({
     }
   };
 
-  // Recuperación automática ante fallos de red o enlaces expirados (1 reintento silencioso)
+  // Recuperación delegada al watchdog (backoff progresivo, hasta 3 intentos y aviso discreto)
   const handleMediaError = (e) => {
-    const el = e.currentTarget;
-    const src = el.getAttribute('src');
-    if (!src || src.startsWith('data:') || !videoData?.id) return; // ignorar limpieza o desbloqueo silencioso
-    if (src.startsWith('blob:')) {
-      setBuffering(false);
-      showToast('No se pudo reproducir el archivo offline');
-      return;
-    }
-    if (mediaRetryRef.current < 1) {
-      mediaRetryRef.current += 1;
-      const resumeAt = savedTimeRef.current || 0;
-      const sep = src.includes('?') ? '&' : '?';
-      el.src = `${src.split('&retry=')[0]}${sep}retry=${Date.now()}`;
-      el.addEventListener(
-        'loadedmetadata',
-        () => {
-          if (resumeAt > 0) {
-            try { el.currentTime = resumeAt; } catch {}
-          }
-        },
-        { once: true }
-      );
-      el.play().catch(() => {});
-      return;
-    }
-    setBuffering(false);
-    setIsPlaying(false);
-    showToast('No se pudo reproducir este video. Prueba con otro o actualiza el motor.');
+    watchdog.onMediaError(e.currentTarget);
   };
 
   const seekToTime = (targetSec) => {
@@ -558,17 +674,12 @@ export default function PlayerView({
 
   const handleTimeUpdate = (e) => {
     const el = e.currentTarget;
-    const isHdRemux =
-      mode === 'video' &&
-      !bgHandoffRef.current &&
-      !videoData?.offlineBlobUrl &&
-      !videoData?.directStreamUrl &&
-      !videoData?.liveHlsUrl &&
-      ffmpegAvailable &&
-      (videoQuality === '720' || videoQuality === '1080');
-    const t = (el.currentTime || 0) + (isHdRemux ? hdOffsetRef.current : 0);
+    const isHdRemux = isHdRemuxActive();
+    const rawTime = el.currentTime || 0;
+    const t = rawTime + (isHdRemux ? hdOffsetRef.current : 0);
     const d = videoData?.duration || (Number.isFinite(el.duration) ? el.duration : 0) || 0;
 
+    watchdog.onMediaTimeUpdate(rawTime);
     savedTimeRef.current = t;
     if (!el.paused) {
       lastActivePlayAtRef.current = Date.now();
@@ -579,6 +690,26 @@ export default function PlayerView({
       const pct = Math.round((t / d) * 100);
       if (onProgressUpdate && videoData?.id && pct > 0) {
         onProgressUpdate(videoData, pct, t);
+      }
+
+      // Actualizar barra de progreso nativa en pantalla bloqueada / notificación (throttled ~1s)
+      const now = Date.now();
+      if (
+        !videoData?.isLiveTv &&
+        now - lastMediaPosSyncRef.current >= 1000 &&
+        'mediaSession' in navigator &&
+        typeof navigator.mediaSession.setPositionState === 'function'
+      ) {
+        lastMediaPosSyncRef.current = now;
+        try {
+          navigator.mediaSession.setPositionState({
+            duration: d,
+            playbackRate: el.playbackRate || playbackRate || 1,
+            position: Math.min(d, Math.max(0, t)),
+          });
+        } catch {
+          // Algunos dispositivos rechazan valores fuera de rango
+        }
       }
     }
 
@@ -599,8 +730,10 @@ export default function PlayerView({
     const el = activeMediaEl();
     if (!el) return;
     if (el.paused) {
+      watchdog.markUserPlay();
       el.play().then(() => setIsPlaying(true)).catch(() => {});
     } else {
+      watchdog.markUserPause();
       el.pause();
       setIsPlaying(false);
     }
@@ -668,15 +801,30 @@ export default function PlayerView({
       {/* ELEMENTOS MULTIMEDIA PERSISTENTES (Nunca se destruyen al minimizar) */}
       <audio
         ref={audioRef}
+        preload="auto"
         onTimeUpdate={handleTimeUpdate}
-        onWaiting={() => setBuffering(true)}
+        onWaiting={() => {
+          setBuffering(true);
+          watchdog.onMediaWaiting();
+        }}
+        onStalled={() => {
+          setBuffering(true);
+          watchdog.onMediaStalled();
+        }}
         onPlaying={() => {
           setBuffering(false);
           setIsPlaying(true);
+          watchdog.onMediaPlaying();
         }}
         onCanPlay={() => setBuffering(false)}
-        onPlay={() => setIsPlaying(true)}
-        onPause={() => setIsPlaying(false)}
+        onPlay={() => {
+          setIsPlaying(true);
+          watchdog.markUserPlay();
+        }}
+        onPause={(e) => {
+          setIsPlaying(false);
+          watchdog.onMediaPause(e.currentTarget);
+        }}
         onEnded={handleMediaEnded}
         onError={handleMediaError}
         style={{ display: 'none' }}
@@ -812,22 +960,32 @@ export default function PlayerView({
                     ref={videoRef}
                     controls
                     playsInline
-                    preload="metadata"
+                    preload="auto"
                     poster={videoData?.thumbnail || undefined}
                     onTimeUpdate={handleTimeUpdate}
-                    onWaiting={() => setBuffering(true)}
+                    onWaiting={() => {
+                      setBuffering(true);
+                      watchdog.onMediaWaiting();
+                    }}
+                    onStalled={() => {
+                      setBuffering(true);
+                      watchdog.onMediaStalled();
+                    }}
                     onPlaying={() => {
                       lastActivePlayAtRef.current = Date.now();
                       setBuffering(false);
                       setIsPlaying(true);
+                      watchdog.onMediaPlaying();
                     }}
                     onCanPlay={() => setBuffering(false)}
                     onPlay={() => {
                       lastActivePlayAtRef.current = Date.now();
                       setIsPlaying(true);
+                      watchdog.markUserPlay();
                     }}
-                    onPause={() => {
+                    onPause={(e) => {
                       if (!bgHandoffRef.current) setIsPlaying(false);
+                      watchdog.onMediaPause(e.currentTarget);
                     }}
                     onEnded={handleMediaEnded}
                     onError={handleMediaError}
@@ -851,7 +1009,7 @@ export default function PlayerView({
                       ● EN VIVO
                     </div>
                   )}
-                  {buffering && (
+                  {(buffering || watchdog.recoveryState) && (
                     <div
                       style={{
                         position: 'absolute',
@@ -859,19 +1017,53 @@ export default function PlayerView({
                         left: 14,
                         padding: '6px 12px',
                         borderRadius: 999,
-                        background: 'rgba(9, 9, 12, 0.82)',
+                        background: 'rgba(9, 9, 12, 0.86)',
                         backdropFilter: 'blur(8px)',
                         color: '#ffffff',
                         fontSize: '0.76rem',
                         fontWeight: 700,
                         display: 'inline-flex',
                         alignItems: 'center',
-                        gap: 7,
-                        pointerEvents: 'none',
+                        gap: 8,
+                        pointerEvents: watchdog.recoveryState === 'failed' ? 'auto' : 'none',
                       }}
                     >
-                      <Loader2 size={14} style={{ animation: 'spin 0.9s linear infinite', color: 'var(--accent)' }} />
-                      <span>Conectando stream directo sin anuncios...</span>
+                      {watchdog.recoveryState === 'failed' ? (
+                        <>
+                          <span>Sin conexión estable</span>
+                          <button
+                            type="button"
+                            onClick={watchdog.triggerManualRetry}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              padding: '3px 9px',
+                              borderRadius: 999,
+                              background: 'var(--accent)',
+                              color: '#ffffff',
+                              fontSize: '0.72rem',
+                              fontWeight: 800,
+                            }}
+                          >
+                            <RefreshCw size={12} />
+                            <span>Reintentar</span>
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <Loader2 size={14} style={{ animation: 'spin 0.9s linear infinite', color: 'var(--accent)' }} />
+                          <span>
+                            {watchdog.recoveryState === 'offline'
+                              ? 'Sin conexión · esperando red...'
+                              : watchdog.recoveryState === 'resyncing'
+                                ? `Re-sincronizando stream (${watchdog.retryAttempt}/${watchdog.maxRetries})...`
+                                : watchdog.recoveryState === 'reloading'
+                                  ? `Reconectando stream (${watchdog.retryAttempt}/${watchdog.maxRetries})...`
+                                  : 'Conectando stream directo sin anuncios...'}
+                          </span>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -982,11 +1174,41 @@ export default function PlayerView({
                         borderRadius: 999,
                         fontSize: '0.73rem',
                         fontWeight: 700,
-                        background: 'var(--success-soft)',
-                        color: 'var(--success)',
+                        background: watchdog.recoveryState === 'failed' ? 'var(--accent-soft)' : 'var(--success-soft)',
+                        color: watchdog.recoveryState === 'failed' ? 'var(--accent)' : 'var(--success)',
                       }}
                     >
-                      {buffering ? 'Cargando audio M4A...' : 'Modo Música · Sigue con pantalla apagada'}
+                      {watchdog.recoveryState === 'failed' ? (
+                        <>
+                          <span>Conexión interrumpida</span>
+                          <button
+                            type="button"
+                            onClick={watchdog.triggerManualRetry}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              padding: '2px 8px',
+                              borderRadius: 999,
+                              background: 'var(--accent)',
+                              color: '#ffffff',
+                              fontSize: '0.7rem',
+                              fontWeight: 800,
+                            }}
+                          >
+                            <RefreshCw size={11} />
+                            <span>Reintentar</span>
+                          </button>
+                        </>
+                      ) : watchdog.recoveryState === 'offline' ? (
+                        'Sin red · reanudará al volver'
+                      ) : watchdog.recoveryState === 'resyncing' || watchdog.recoveryState === 'reloading' ? (
+                        `Reconectando audio (${watchdog.retryAttempt}/${watchdog.maxRetries})...`
+                      ) : buffering ? (
+                        'Cargando audio M4A...'
+                      ) : (
+                        'Modo Música · Sigue con pantalla apagada'
+                      )}
                     </span>
 
                     {videoData.thumbnail && (
@@ -1589,6 +1811,7 @@ export default function PlayerView({
                             key={item.id}
                             video={item}
                             onPlay={onPlayVideo}
+                            onPrefetch={onPrefetchVideo}
                             onAction={onOpenCollectionPicker}
                           />
                         ))}

@@ -13,6 +13,7 @@ export default function SearchView({
   followedChannels,
   onPlayVideo,
   onPlayById,
+  onPrefetchVideo,
   onOpenCollectionPicker,
   onOpenChannel,
   onToggleFollowChannel,
@@ -391,6 +392,7 @@ export default function SearchView({
               watchedPct={watchedMap[video.id] || 0}
               inAnyCollection={isInAnyCol(video.id)}
               onPlay={(v) => onPlayVideo(v, filteredVideos)}
+              onPrefetch={onPrefetchVideo}
               onAction={onOpenCollectionPicker}
             />
           ))}

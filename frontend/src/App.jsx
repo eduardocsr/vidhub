@@ -1,16 +1,17 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, lazy, Suspense } from 'react';
 import Header from './components/Header';
 import BottomDock from './components/BottomDock';
 import { VideoCard, MusicCard } from './components/VideoCard';
-import SearchView from './components/SearchView';
-import ChannelsView from './components/ChannelsView';
-import LibraryView from './components/LibraryView';
 import PlayerView from './components/PlayerView';
-import SettingsSheet from './components/SettingsSheet';
 import PinLockOverlay from './components/PinLockOverlay';
 import ModeSplash from './components/ModeSplash';
-import CinemaView from './components/CinemaView';
 import { QuickAddSheet, CollectionPickerSheet } from './components/Modals';
+
+const SearchView = lazy(() => import('./components/SearchView'));
+const ChannelsView = lazy(() => import('./components/ChannelsView'));
+const LibraryView = lazy(() => import('./components/LibraryView'));
+const SettingsSheet = lazy(() => import('./components/SettingsSheet'));
+const CinemaView = lazy(() => import('./components/CinemaView'));
 import { api, getDefaultServerUrl, setServerUrl, fetchSponsorSegments } from './services/api';
 import {
   listOfflineMedia,
@@ -127,6 +128,7 @@ export default function App() {
   const [downloadingOffline, setDownloadingOffline] = useState(false);
   const activeBlobUrlRef = useRef(null);
   const playRequestSeqRef = useRef(0);
+  const prefetchedAtRef = useRef(new Map());
 
   // Temporizador de apagado
   const [sleepMinutes, setSleepMinutes] = useState(0);
@@ -656,6 +658,50 @@ export default function App() {
     }
   };
 
+  // Pre-carga ligera deduplicada en cliente (evita saturar Termux con peticiones repetidas)
+  const prefetchCandidates = useCallback(
+    (ids = [], { priority = false } = {}) => {
+      if (!Array.isArray(ids) || ids.length === 0) return;
+      const now = Date.now();
+      const TTL_MS = 30 * 60 * 1000;
+      const freshIds = [];
+
+      for (const rawId of ids) {
+        const id = String(rawId || '').trim();
+        if (!/^[a-zA-Z0-9_-]{6,20}$/.test(id)) continue;
+        if (freshIds.includes(id)) continue;
+        const lastAt = prefetchedAtRef.current.get(id);
+        if (lastAt && now - lastAt < TTL_MS) continue;
+        freshIds.push(id);
+        if (freshIds.length >= 2) break;
+      }
+
+      if (freshIds.length === 0) return;
+      for (const id of freshIds) {
+        prefetchedAtRef.current.set(id, now);
+      }
+      if (prefetchedAtRef.current.size > 150) {
+        const oldestKey = prefetchedAtRef.current.keys().next().value;
+        if (oldestKey) prefetchedAtRef.current.delete(oldestKey);
+      }
+
+      api.prefetch(freshIds, serverUrl, { priority }).catch(() => {
+        for (const id of freshIds) {
+          prefetchedAtRef.current.delete(id);
+        }
+      });
+    },
+    [serverUrl]
+  );
+
+  const handlePrefetchVideo = useCallback(
+    (video) => {
+      if (!video?.id || video.offlineBlobUrl || video.isLiveTv || video.isLocalMovie) return;
+      prefetchCandidates([video.id], { priority: true });
+    },
+    [prefetchCandidates]
+  );
+
   // Pre-carga inteligente en segundo plano de los próximos 2 videos (priorizando la cola del usuario)
   useEffect(() => {
     if (!currentVideoData?.id || currentVideoData.offlineBlobUrl || currentVideoData.isLiveTv || currentVideoData.isLocalMovie) {
@@ -677,12 +723,38 @@ export default function App() {
     if (nextIds.length === 0) return undefined;
 
     const timer = setTimeout(() => {
-      api.prefetch(nextIds, serverUrl).catch(() => {});
+      prefetchCandidates(nextIds, { priority: false });
     }, 2200);
 
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentVideoData?.id, currentQueueIdx, userQueue, serverUrl]);
+  }, [currentVideoData?.id, currentQueueIdx, userQueue, serverUrl, prefetchCandidates]);
+
+  // Pre-cargar silenciosamente los 2 primeros videos de la vista Inicio actual para reducir cold start en el primer Play
+  useEffect(() => {
+    if (
+      activeTab !== 'home' ||
+      appExperience === 'cinema' ||
+      playerExpanded ||
+      loadingHome ||
+      loadingVideo ||
+      homeVideos.length === 0 ||
+      health?.status !== 'ok'
+    ) {
+      return undefined;
+    }
+    const topIds = homeVideos
+      .slice(0, 2)
+      .map((v) => v?.id)
+      .filter(Boolean);
+    if (topIds.length === 0) return undefined;
+
+    const timer = setTimeout(() => {
+      prefetchCandidates(topIds, { priority: false });
+    }, 1500);
+
+    return () => clearTimeout(timer);
+  }, [activeTab, appExperience, playerExpanded, loadingHome, loadingVideo, homeVideos, health?.status, prefetchCandidates]);
 
   // Reproducir desde IndexedDB (Descargas offline sin internet)
   const handlePlayOfflineItem = async (offlineSummary) => {
@@ -996,6 +1068,7 @@ export default function App() {
     try {
       const res = await api.clearCache(serverUrl);
       feedCacheRef.current = {};
+      prefetchedAtRef.current.clear();
       await checkBackendHealth(serverUrl);
       showToast(`Caché limpiada (${res.cleared || 0} videos liberados)`);
     } catch {
@@ -1188,6 +1261,7 @@ export default function App() {
             showToast('Cola vaciada');
           }}
           onPlayVideo={(v) => handlePlayVideo(v, effectiveQueue)}
+          onPrefetchVideo={handlePrefetchVideo}
           autoPlayNext={autoPlayNext}
           onToggleAutoPlayNext={() => {
             setAutoPlayNext((v) => {
@@ -1247,21 +1321,24 @@ export default function App() {
           <>
             {/* 1. INICIO */}
             {activeTab === 'home' && appExperience === 'cinema' && (
-              <CinemaView
-                serverUrl={serverUrl}
-                api={api}
-                watchedMap={watchedMap}
-                favorites={favorites}
-                onPlayMovie={(movie, list) => {
-                  setPlayerMode('video');
-                  handlePlayVideo(movie, list);
-                }}
-                onPlayLiveTv={handlePlayLiveTv}
-                onPlayLocalMovie={handlePlayLocalMovie}
-                onToggleFavorite={handleToggleFavorite}
-                onOpenCollectionPicker={setCollectionTargetVideo}
-                showToast={showToast}
-              />
+              <Suspense fallback={<div className="skeleton" style={{ height: 220, borderRadius: 20 }} />}>
+                <CinemaView
+                  serverUrl={serverUrl}
+                  api={api}
+                  watchedMap={watchedMap}
+                  favorites={favorites}
+                  onPlayMovie={(movie, list) => {
+                    setPlayerMode('video');
+                    handlePlayVideo(movie, list);
+                  }}
+                  onPrefetchVideo={handlePrefetchVideo}
+                  onPlayLiveTv={handlePlayLiveTv}
+                  onPlayLocalMovie={handlePlayLocalMovie}
+                  onToggleFavorite={handleToggleFavorite}
+                  onOpenCollectionPicker={setCollectionTargetVideo}
+                  showToast={showToast}
+                />
+              </Suspense>
             )}
 
             {activeTab === 'home' && appExperience !== 'cinema' && (
@@ -1302,6 +1379,7 @@ export default function App() {
                             setPlayerMode('audio');
                             handlePlayVideo(v, displayedHomeVideos);
                           }}
+                          onPrefetch={handlePrefetchVideo}
                           onToggleFavorite={handleToggleFavorite}
                           onOpenCollectionPicker={setCollectionTargetVideo}
                         />
@@ -1317,6 +1395,7 @@ export default function App() {
                           isFavorite={favorites.some((f) => f.id === video.id)}
                           inAnyCollection={isInAnyCol(video.id)}
                           onPlay={(v) => handlePlayVideo(v, displayedHomeVideos)}
+                          onPrefetch={handlePrefetchVideo}
                           onToggleFavorite={handleToggleFavorite}
                           onOpenCollectionPicker={setCollectionTargetVideo}
                           onOpenChannel={handleOpenChannel}
@@ -1360,68 +1439,76 @@ export default function App() {
 
             {/* 2. BUSCAR */}
             {activeTab === 'search' && (
-              <SearchView
-                serverUrl={serverUrl}
-                api={api}
-                watchedMap={watchedMap}
-                collections={collections}
-                followedChannels={followedChannels}
-                onPlayVideo={handlePlayVideo}
-                onPlayById={(id) => handlePlayById(id)}
-                onOpenCollectionPicker={setCollectionTargetVideo}
-                onOpenChannel={handleOpenChannel}
-                onToggleFollowChannel={handleToggleFollowChannel}
-                onRecordSearch={handleRecordSearch}
-                initialQuery={quickSearchSeed}
-                showToast={showToast}
-              />
+              <Suspense fallback={<div className="skeleton" style={{ height: 180, borderRadius: 20 }} />}>
+                <SearchView
+                  serverUrl={serverUrl}
+                  api={api}
+                  watchedMap={watchedMap}
+                  collections={collections}
+                  followedChannels={followedChannels}
+                  onPlayVideo={handlePlayVideo}
+                  onPlayById={(id) => handlePlayById(id)}
+                  onPrefetchVideo={handlePrefetchVideo}
+                  onOpenCollectionPicker={setCollectionTargetVideo}
+                  onOpenChannel={handleOpenChannel}
+                  onToggleFollowChannel={handleToggleFollowChannel}
+                  onRecordSearch={handleRecordSearch}
+                  initialQuery={quickSearchSeed}
+                  showToast={showToast}
+                />
+              </Suspense>
             )}
 
             {/* 3. CANALES */}
             {activeTab === 'channels' && (
-              <ChannelsView
-                serverUrl={serverUrl}
-                api={api}
-                followedChannels={followedChannels}
-                selectedChannel={selectedChannel}
-                onSelectChannel={setSelectedChannel}
-                onToggleFollowChannel={handleToggleFollowChannel}
-                onOpenAddModal={() => setQuickAddOpen(true)}
-                watchedMap={watchedMap}
-                collections={collections}
-                onPlayVideo={handlePlayVideo}
-                onOpenCollectionPicker={setCollectionTargetVideo}
-                onCacheChannelMeta={handleCacheChannelMeta}
-                showToast={showToast}
-              />
+              <Suspense fallback={<div className="skeleton" style={{ height: 180, borderRadius: 20 }} />}>
+                <ChannelsView
+                  serverUrl={serverUrl}
+                  api={api}
+                  followedChannels={followedChannels}
+                  selectedChannel={selectedChannel}
+                  onSelectChannel={setSelectedChannel}
+                  onToggleFollowChannel={handleToggleFollowChannel}
+                  onOpenAddModal={() => setQuickAddOpen(true)}
+                  watchedMap={watchedMap}
+                  collections={collections}
+                  onPlayVideo={handlePlayVideo}
+                  onPrefetchVideo={handlePrefetchVideo}
+                  onOpenCollectionPicker={setCollectionTargetVideo}
+                  onCacheChannelMeta={handleCacheChannelMeta}
+                  showToast={showToast}
+                />
+              </Suspense>
             )}
 
             {/* 4. BIBLIOTECA */}
             {activeTab === 'library' && (
-              <LibraryView
-                favorites={favorites}
-                offlineItems={offlineItems}
-                notes={notes}
-                history={history}
-                collections={collections}
-                watchedMap={watchedMap}
-                onPlayVideo={handlePlayVideo}
-                onPlayOfflineItem={handlePlayOfflineItem}
-                onDeleteOfflineItem={handleDeleteOffline}
-                onJumpToNote={handleJumpToNote}
-                onDeleteNote={(id) => {
-                  setNotes((prev) => prev.filter((n) => n.id !== id));
-                  showToast('Nota eliminada');
-                }}
-                onClearHistory={() => {
-                  setHistory([]);
-                  setWatchedMap({});
-                  showToast('Historial limpiado');
-                }}
-                onOpenCollectionPicker={setCollectionTargetVideo}
-                onCreateCollection={handleCreateCollection}
-                onDeleteCollection={handleDeleteCollection}
-              />
+              <Suspense fallback={<div className="skeleton" style={{ height: 180, borderRadius: 20 }} />}>
+                <LibraryView
+                  favorites={favorites}
+                  offlineItems={offlineItems}
+                  notes={notes}
+                  history={history}
+                  collections={collections}
+                  watchedMap={watchedMap}
+                  onPlayVideo={handlePlayVideo}
+                  onPlayOfflineItem={handlePlayOfflineItem}
+                  onDeleteOfflineItem={handleDeleteOffline}
+                  onJumpToNote={handleJumpToNote}
+                  onDeleteNote={(id) => {
+                    setNotes((prev) => prev.filter((n) => n.id !== id));
+                    showToast('Nota eliminada');
+                  }}
+                  onClearHistory={() => {
+                    setHistory([]);
+                    setWatchedMap({});
+                    showToast('Historial limpiado');
+                  }}
+                  onOpenCollectionPicker={setCollectionTargetVideo}
+                  onCreateCollection={handleCreateCollection}
+                  onDeleteCollection={handleDeleteCollection}
+                />
+              </Suspense>
             )}
           </>
         )}
@@ -1435,47 +1522,51 @@ export default function App() {
       />
 
       {/* Ajustes del motor (Bottom Sheet) */}
-      <SettingsSheet
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        health={health}
-        serverUrl={serverUrl}
-        onSaveServerUrl={handleSaveServerUrl}
-        onUpdateEngine={handleUpdateEngine}
-        updatingEngine={updatingEngine}
-        onClearCache={handleClearCache}
-        onChangeAutoUpdateSchedule={handleChangeAutoUpdateSchedule}
-        sponsorBlock={sponsorBlock}
-        onToggleSponsorBlock={() => {
-          setSponsorBlock((v) => {
-            showToast(!v ? 'SponsorBlock automático activado' : 'SponsorBlock desactivado');
-            return !v;
-          });
-        }}
-        sleepMinutes={sleepMinutes}
-        onSelectSleepMinutes={handleSelectSleepMinutes}
-        pinCode={pinCode}
-        askModeOnStart={askModeOnStart}
-        onToggleAskModeOnStart={() => {
-          setAskModeOnStart((v) => {
-            const next = !v;
-            localStorage.setItem('vidhub_ask_mode', next ? '1' : '0');
-            showToast(next ? 'Preguntará Video / Música al abrir VidHub' : 'Entrará directo al último modo');
-            return next;
-          });
-        }}
-        onSavePinCode={(nextPin) => {
-          setPinCode(nextPin);
-          if (nextPin) {
-            sessionStorage.setItem('vidhub_pin_ok', '1');
-            setPinUnlocked(true);
-            showToast('Bloqueo con PIN activado');
-          } else {
-            sessionStorage.removeItem('vidhub_pin_ok');
-            showToast('Bloqueo con PIN desactivado');
-          }
-        }}
-      />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsSheet
+            open={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            health={health}
+            serverUrl={serverUrl}
+            onSaveServerUrl={handleSaveServerUrl}
+            onUpdateEngine={handleUpdateEngine}
+            updatingEngine={updatingEngine}
+            onClearCache={handleClearCache}
+            onChangeAutoUpdateSchedule={handleChangeAutoUpdateSchedule}
+            sponsorBlock={sponsorBlock}
+            onToggleSponsorBlock={() => {
+              setSponsorBlock((v) => {
+                showToast(!v ? 'SponsorBlock automático activado' : 'SponsorBlock desactivado');
+                return !v;
+              });
+            }}
+            sleepMinutes={sleepMinutes}
+            onSelectSleepMinutes={handleSelectSleepMinutes}
+            pinCode={pinCode}
+            askModeOnStart={askModeOnStart}
+            onToggleAskModeOnStart={() => {
+              setAskModeOnStart((v) => {
+                const next = !v;
+                localStorage.setItem('vidhub_ask_mode', next ? '1' : '0');
+                showToast(next ? 'Preguntará Video / Música al abrir VidHub' : 'Entrará directo al último modo');
+                return next;
+              });
+            }}
+            onSavePinCode={(nextPin) => {
+              setPinCode(nextPin);
+              if (nextPin) {
+                sessionStorage.setItem('vidhub_pin_ok', '1');
+                setPinUnlocked(true);
+                showToast('Bloqueo con PIN activado');
+              } else {
+                sessionStorage.removeItem('vidhub_pin_ok');
+                showToast('Bloqueo con PIN desactivado');
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Acción rápida (+) */}
       <QuickAddSheet

@@ -19,6 +19,7 @@ export default function CinemaView({
   watchedMap = {},
   favorites = [],
   onPlayMovie,
+  onPrefetchVideo,
   onPlayLiveTv,
   onPlayLocalMovie,
   onToggleFavorite,
@@ -217,6 +218,7 @@ export default function CinemaView({
                   <article
                     key={movie.id}
                     className="poster-card"
+                    onPointerDown={() => onPrefetchVideo && onPrefetchVideo(movie)}
                     onClick={() => onPlayMovie(movie, movies)}
                   >
                     <div className="poster-frame">

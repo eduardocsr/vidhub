@@ -58,13 +58,13 @@ export const api = {
       },
       baseUrl
     ),
-  prefetch: (ids, baseUrl) =>
+  prefetch: (ids, baseUrl, { priority = false } = {}) =>
     requestJson(
       '/api/prefetch',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids }),
+        body: JSON.stringify({ ids, priority }),
       },
       baseUrl
     ),

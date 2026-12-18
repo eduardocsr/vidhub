@@ -24,6 +24,7 @@ export default function ChannelsView({
   watchedMap,
   collections,
   onPlayVideo,
+  onPrefetchVideo,
   onOpenCollectionPicker,
   onCacheChannelMeta,
   showToast,
@@ -201,6 +202,7 @@ export default function ChannelsView({
                 watchedPct={watchedMap[video.id] || 0}
                 inAnyCollection={isInAnyCol(video.id)}
                 onPlay={(v) => onPlayVideo(v, displayedVideos)}
+                onPrefetch={onPrefetchVideo}
                 onAction={onOpenCollectionPicker}
               />
             ))}

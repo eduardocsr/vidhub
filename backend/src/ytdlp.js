@@ -1,26 +1,167 @@
 const { execFile, spawn } = require('child_process');
 
 const MAX_BUFFER = 25 * 1024 * 1024; // 25 MB para soportar JSON extensos de yt-dlp -J
-const DEFAULT_TIMEOUT_MS = 60 * 1000; // 60s por consulta
+const DEFAULT_TIMEOUT_MS = Number(process.env.YTDLP_TIMEOUT_MS) || 45 * 1000; // 45s por consulta
 const UPDATE_TIMEOUT_MS = 3 * 60 * 1000; // 3 min para pip install -U yt-dlp
-const VIDEO_CACHE_TTL_MS = 20 * 60 * 1000; // 20 min de caché en memoria para evitar re-ejecutar yt-dlp en cada Range request
+const VIDEO_CACHE_TTL_MS = Number(process.env.VIDEO_CACHE_TTL_MS) || 45 * 60 * 1000; // 45 min TTL configurable
+const VIDEO_CACHE_MAX_ENTRIES = Number(process.env.VIDEO_CACHE_MAX_ENTRIES) || 100;
+const STREAM_CACHE_MAX_ENTRIES = VIDEO_CACHE_MAX_ENTRIES * 3;
+const CACHE_CLEANUP_INTERVAL_MS = 5 * 60 * 1000; // Limpieza automática cada 5 min
+const FAST_PLAYER_CLIENTS = process.env.YTDLP_PLAYER_CLIENTS || 'android,web';
+
+const VIDEO_ID_REGEX = /^[a-zA-Z0-9_-]{6,20}$/;
 
 const videoDetailsCache = new Map();
+const streamEntryCache = new Map(); // Indexado por `${videoId}:${mode}:${quality}`
 const inFlightVideoRequests = new Map();
+const inFlightRefreshRequests = new Map();
+
+function pruneExpiredMap(map, now = Date.now()) {
+  let removed = 0;
+  for (const [key, entry] of map.entries()) {
+    if (!entry || entry.expiresAt <= now) {
+      map.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+function pruneExpiredCaches() {
+  const now = Date.now();
+  pruneExpiredMap(videoDetailsCache, now);
+  pruneExpiredMap(streamEntryCache, now);
+}
+
+function enforceMaxEntries(map, maxEntries) {
+  while (map.size >= maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+// Limpieza periódica automática para evitar retener entradas expiradas en Termux
+const cacheCleanupTimer = setInterval(pruneExpiredCaches, CACHE_CLEANUP_INTERVAL_MS);
+cacheCleanupTimer.unref();
+
+function buildStreamCacheKey(videoId, mode = 'video', quality = '360') {
+  const cleanMode = mode === 'audio' ? 'audio' : 'video';
+  const cleanQuality = cleanMode === 'audio' ? 'audio' : String(quality || '360');
+  return `${videoId}:${cleanMode}:${cleanQuality}`;
+}
+
+function selectStreamFromPayload(video, mode = 'video', quality = '360') {
+  if (!video) return { streamObj: null, url: null };
+  if (mode === 'audio') {
+    const streamObj = video.streams?.audioOnly || video.streams?.videoWithAudio || null;
+    return { streamObj, url: streamObj?.url || video.audioUrl || null };
+  }
+
+  if (quality === '1080') {
+    const hd = video.streams?.video1080 || video.streams?.video720 || null;
+    if (hd?.url) return { streamObj: hd, url: hd.url };
+  } else if (quality === '720') {
+    const hd = video.streams?.video720 || video.streams?.video1080 || null;
+    if (hd?.url) return { streamObj: hd, url: hd.url };
+  }
+
+  const streamObj =
+    video.streams?.videoWithAudio?.protocol === 'https' || video.streams?.videoWithAudio?.protocol === 'http'
+      ? video.streams.videoWithAudio
+      : video.streams?.audioOnly || video.streams?.videoWithAudio || null;
+  return { streamObj, url: streamObj?.url || video.videoUrl || null };
+}
+
+function getCachedVideo(videoId) {
+  const id = String(videoId || '').trim();
+  if (!id || !videoDetailsCache.has(id)) return null;
+  const cached = videoDetailsCache.get(id);
+  if (!cached || cached.expiresAt <= Date.now()) {
+    videoDetailsCache.delete(id);
+    return null;
+  }
+  // Renovar posición LRU al acertar caché
+  videoDetailsCache.delete(id);
+  videoDetailsCache.set(id, cached);
+  return cached.payload;
+}
+
+function setCachedVideo(videoId, payload) {
+  const now = Date.now();
+  const expiresAt = now + VIDEO_CACHE_TTL_MS;
+  pruneExpiredCaches();
+  if (videoDetailsCache.has(videoId)) {
+    videoDetailsCache.delete(videoId);
+  }
+  enforceMaxEntries(videoDetailsCache, VIDEO_CACHE_MAX_ENTRIES);
+  videoDetailsCache.set(videoId, { timestamp: now, expiresAt, payload });
+
+  // Indexar también las variantes de stream por videoId + modo/calidad
+  const variants = [
+    ['video', '360'],
+    ['audio', 'audio'],
+    ['video', '720'],
+    ['video', '1080'],
+  ];
+  for (const [mode, quality] of variants) {
+    const { streamObj, url } = selectStreamFromPayload(payload, mode, quality);
+    if (!url) continue;
+    const key = buildStreamCacheKey(videoId, mode, quality);
+    if (streamEntryCache.has(key)) streamEntryCache.delete(key);
+    enforceMaxEntries(streamEntryCache, STREAM_CACHE_MAX_ENTRIES);
+    streamEntryCache.set(key, {
+      timestamp: now,
+      expiresAt,
+      video: payload,
+      streamObj,
+      url,
+    });
+  }
+}
+
+function getCachedStreamEntry(videoId, mode = 'video', quality = '360') {
+  const id = String(videoId || '').trim();
+  const key = buildStreamCacheKey(id, mode, quality);
+  if (!streamEntryCache.has(key)) return null;
+  const cached = streamEntryCache.get(key);
+  if (!cached || cached.expiresAt <= Date.now()) {
+    streamEntryCache.delete(key);
+    return null;
+  }
+  // Renovar posición LRU
+  streamEntryCache.delete(key);
+  streamEntryCache.set(key, cached);
+  return { video: cached.video, streamObj: cached.streamObj, url: cached.url };
+}
 
 function invalidateVideoCache(videoId) {
-  videoDetailsCache.delete(String(videoId || '').trim());
+  const id = String(videoId || '').trim();
+  if (!id) return;
+  videoDetailsCache.delete(id);
+  const prefix = `${id}:`;
+  for (const key of streamEntryCache.keys()) {
+    if (key.startsWith(prefix)) {
+      streamEntryCache.delete(key);
+    }
+  }
 }
 
 function getCacheStats() {
+  pruneExpiredCaches();
   return {
     cachedVideos: videoDetailsCache.size,
+    cachedStreams: streamEntryCache.size,
+    ttlMinutes: Math.round(VIDEO_CACHE_TTL_MS / 60000),
+    maxEntries: VIDEO_CACHE_MAX_ENTRIES,
+    inFlight: inFlightVideoRequests.size + inFlightRefreshRequests.size,
   };
 }
 
 function clearVideoCache() {
   const cleared = videoDetailsCache.size;
   videoDetailsCache.clear();
+  streamEntryCache.clear();
   return cleared;
 }
 
@@ -44,6 +185,12 @@ function friendlyYtdlpError(details = '') {
   if (/Sign in to confirm you.re not a bot/i.test(d)) {
     return 'YouTube pidió verificación anti-bot. Actualiza el motor yt-dlp o inténtalo más tarde.';
   }
+  if (/HTTP Error 429|Too Many Requests/i.test(d)) {
+    return 'YouTube limitó temporalmente las consultas (429). Espera unos segundos e intenta de nuevo.';
+  }
+  if (/Temporary failure in name resolution|Failed to resolve|Network is unreachable|timed out/i.test(d)) {
+    return 'No hay conexión estable desde el servidor hacia YouTube. Verifica la red del servidor.';
+  }
   return null;
 }
 
@@ -51,9 +198,14 @@ function statusForYtdlpError(details = '', error = {}) {
   if (error.code === 'ENOENT') return 503;
   if (error.killed) return 504;
   const d = String(details);
+  if (/HTTP Error 429|Too Many Requests/i.test(d)) return 429;
   if (/Private video|members-only|Join this channel|Sign in to confirm your age|age-restricted|inappropriate/i.test(d)) return 403;
   if (/Video unavailable|unavailable|removed|does not exist|not available|404/i.test(d)) return 404;
   return 502;
+}
+
+function isPermanentVideoError(err) {
+  return err && (err.statusCode === 400 || err.statusCode === 403 || err.statusCode === 404 || err.code === 'ENOENT');
 }
 
 /**
@@ -73,9 +225,14 @@ function runCommand(command, args, timeout = DEFAULT_TIMEOUT_MS) {
       (error, stdout, stderr) => {
         if (error) {
           const details = (stderr || error.message || '').trim();
-          const err = new Error(friendlyYtdlpError(details) || details || `Error ejecutando ${command}`);
+          const friendly = friendlyYtdlpError(details);
+          const message = error.killed
+            ? `Tiempo de espera agotado ejecutando ${command} (${Math.round(timeout / 1000)}s).`
+            : friendly || details || `Error ejecutando ${command}`;
+          const err = new Error(message);
           err.code = error.code;
           err.killed = error.killed;
+          err.rawDetails = details;
           err.statusCode = statusForYtdlpError(details, error);
           return reject(err);
         }
@@ -191,8 +348,9 @@ async function searchVideos(query) {
   const { stdout } = await runCommand('yt-dlp', [
     `ytsearch15:${trimmed}`,
     '--flat-playlist',
-    '-J',
+    '--force-ipv4',
     '--no-warnings',
+    '-J',
   ]);
 
   const data = JSON.parse(stdout);
@@ -235,8 +393,9 @@ async function getChannelVideos(rawHandle) {
     '--flat-playlist',
     '--playlist-end',
     '20',
-    '-J',
+    '--force-ipv4',
     '--no-warnings',
+    '-J',
   ]);
 
   const data = JSON.parse(stdout);
@@ -417,122 +576,245 @@ function pickBestStreams(formats = []) {
   };
 }
 
+function buildVideoPayload(data, id) {
+  const streams = pickBestStreams(data.formats);
+  const chapters = Array.isArray(data.chapters)
+    ? data.chapters.map((ch) => ({
+        title: ch.title || '',
+        startTime: ch.start_time ?? 0,
+        endTime: ch.end_time ?? null,
+      }))
+    : [];
+
+  const fallbackDirectUrl = typeof data.url === 'string' ? data.url : null;
+
+  return {
+    id: data.id || id,
+    title: data.title || 'Sin título',
+    description: data.description || '',
+    channel: data.channel || data.uploader || 'Desconocido',
+    channelHandle: data.uploader_id || null,
+    channelId: data.channel_id || null,
+    duration: typeof data.duration === 'number' ? data.duration : null,
+    uploadDate: data.upload_date || null,
+    viewCount: typeof data.view_count === 'number' ? data.view_count : null,
+    thumbnail: pickThumbnail(data),
+    chapters,
+    streams: {
+      videoWithAudio: streams.video,
+      audioOnly: streams.audio,
+      video720: streams.video720,
+      video1080: streams.video1080,
+      hlsManifestUrl: streams.hlsManifestUrl,
+    },
+    videoUrl: streams.video ? streams.video.url : fallbackDirectUrl,
+    audioUrl: streams.audio ? streams.audio.url : fallbackDirectUrl,
+    hlsUrl: streams.hlsManifestUrl,
+  };
+}
+
 /**
- * Obtiene metadatos completos y URLs directas de stream para un video de YouTube.
+ * Extrae metadatos y URLs de stream priorizando cliente rápido (android,web) e IPv4,
+ * con fallback automático al modo EJS completo si YouTube lo requiere para ese video.
+ */
+async function extractVideoWithYtdlp(id) {
+  const videoUrl = `https://www.youtube.com/watch?v=${id}`;
+  const startedAt = Date.now();
+
+  const fastArgs = [
+    videoUrl,
+    '--no-warnings',
+    '--no-playlist',
+    '--force-ipv4',
+    '--skip-download',
+    '--no-check-formats',
+    '--extractor-args',
+    `youtube:player_client=${FAST_PLAYER_CLIENTS}`,
+    '--js-runtimes',
+    'node',
+    '-J',
+  ];
+
+  let fastError = null;
+  try {
+    const { stdout } = await runCommand('yt-dlp', fastArgs);
+    const data = JSON.parse(stdout);
+    const payload = buildVideoPayload(data, id);
+    if (payload.videoUrl || payload.audioUrl || payload.hlsUrl) {
+      console.log(`[VidHub yt-dlp] ${id} resuelto (fast/${FAST_PLAYER_CLIENTS}) en ${Date.now() - startedAt}ms`);
+      return payload;
+    }
+    console.warn(`[VidHub yt-dlp] ${id} sin streams en modo rápido, probando fallback completo...`);
+  } catch (err) {
+    if (isPermanentVideoError(err)) {
+      throw err;
+    }
+    fastError = err;
+    console.warn(`[VidHub yt-dlp] ${id} falló en modo rápido (${err.message}), probando fallback...`);
+  }
+
+  const fallbackArgs = [
+    videoUrl,
+    '--no-warnings',
+    '--no-playlist',
+    '--force-ipv4',
+    '--skip-download',
+    '--js-runtimes',
+    'node',
+    '--remote-components',
+    'ejs:github',
+    '-J',
+  ];
+
+  try {
+    const { stdout } = await runCommand('yt-dlp', fallbackArgs);
+    const data = JSON.parse(stdout);
+    const payload = buildVideoPayload(data, id);
+    console.log(`[VidHub yt-dlp] ${id} resuelto (fallback) en ${Date.now() - startedAt}ms`);
+    return payload;
+  } catch (fallbackErr) {
+    throw fallbackErr || fastError;
+  }
+}
+
+/**
+ * Obtiene metadatos completos y URLs directas de stream para un video de YouTube,
+ * con caché en memoria (TTL 45m) y deduplicación de peticiones concurrentes.
  */
 async function getVideoDetails(videoId, { skipCache = false } = {}) {
   const id = String(videoId || '').trim();
-  if (!/^[a-zA-Z0-9_-]{6,20}$/.test(id)) {
+  if (!VIDEO_ID_REGEX.test(id)) {
     const err = new Error('ID de video inválido.');
     err.statusCode = 400;
     throw err;
   }
 
-  if (!skipCache && videoDetailsCache.has(id)) {
-    const cached = videoDetailsCache.get(id);
-    if (Date.now() - cached.timestamp < VIDEO_CACHE_TTL_MS) {
-      return cached.payload;
+  if (!skipCache) {
+    const cached = getCachedVideo(id);
+    if (cached) return cached;
+
+    // Si ya hay un refresco o una extracción en curso, reutilizar la misma promesa
+    if (inFlightRefreshRequests.has(id)) {
+      return inFlightRefreshRequests.get(id);
     }
-    videoDetailsCache.delete(id);
+    if (inFlightVideoRequests.has(id)) {
+      return inFlightVideoRequests.get(id);
+    }
+  } else if (inFlightRefreshRequests.has(id)) {
+    // Evitar lanzar múltiples yt-dlp paralelos si varios Range requests reciben 403 a la vez
+    return inFlightRefreshRequests.get(id);
   }
 
-  // Deduplicar peticiones simultáneas al mismo video (ej. /api/video/:id y /api/stream/:id al mismo tiempo)
-  if (!skipCache && inFlightVideoRequests.has(id)) {
-    return inFlightVideoRequests.get(id);
-  }
-
+  const targetMap = skipCache ? inFlightRefreshRequests : inFlightVideoRequests;
   const fetchPromise = (async () => {
-    const videoUrl = `https://www.youtube.com/watch?v=${id}`;
-    const { stdout } = await runCommand('yt-dlp', [
-      videoUrl,
-      '--no-playlist',
-      '--js-runtimes',
-      'node',
-      '--remote-components',
-      'ejs:github',
-      '-J',
-      '--no-warnings',
-    ]);
-
-    const data = JSON.parse(stdout);
-    const streams = pickBestStreams(data.formats);
-    const chapters = Array.isArray(data.chapters)
-      ? data.chapters.map((ch) => ({
-          title: ch.title || '',
-          startTime: ch.start_time ?? 0,
-          endTime: ch.end_time ?? null,
-        }))
-      : [];
-
-    const fallbackDirectUrl = typeof data.url === 'string' ? data.url : null;
-
-    const payload = {
-      id: data.id || id,
-      title: data.title || 'Sin título',
-      description: data.description || '',
-      channel: data.channel || data.uploader || 'Desconocido',
-      channelHandle: data.uploader_id || null,
-      channelId: data.channel_id || null,
-      duration: typeof data.duration === 'number' ? data.duration : null,
-      uploadDate: data.upload_date || null,
-      viewCount: typeof data.view_count === 'number' ? data.view_count : null,
-      thumbnail: pickThumbnail(data),
-      chapters,
-      streams: {
-        videoWithAudio: streams.video,
-        audioOnly: streams.audio,
-        video720: streams.video720,
-        video1080: streams.video1080,
-        hlsManifestUrl: streams.hlsManifestUrl,
-      },
-      videoUrl: streams.video ? streams.video.url : fallbackDirectUrl,
-      audioUrl: streams.audio ? streams.audio.url : fallbackDirectUrl,
-      hlsUrl: streams.hlsManifestUrl,
-    };
-
-    if (videoDetailsCache.size >= 100) {
-      const oldestKey = videoDetailsCache.keys().next().value;
-      if (oldestKey) videoDetailsCache.delete(oldestKey);
-    }
-    videoDetailsCache.set(id, { timestamp: Date.now(), payload });
-
+    const payload = await extractVideoWithYtdlp(id);
+    setCachedVideo(id, payload);
     return payload;
   })();
 
-  inFlightVideoRequests.set(id, fetchPromise);
+  targetMap.set(id, fetchPromise);
   try {
     return await fetchPromise;
   } finally {
-    inFlightVideoRequests.delete(id);
+    if (targetMap.get(id) === fetchPromise) {
+      targetMap.delete(id);
+    }
   }
 }
 
 /**
- * Pre-carga silenciosamente en segundo plano hasta 2 videos siguientes de la cola
- * de forma secuencial para no saturar la CPU en Termux.
+ * Resuelve rápidamente una entrada de stream por videoId + modo/calidad,
+ * usando caché indexada y deduplicando extracciones en vuelo.
  */
+async function resolveStreamDetails(videoId, mode = 'video', quality = '360', { skipCache = false } = {}) {
+  const id = String(videoId || '').trim();
+  if (!VIDEO_ID_REGEX.test(id)) {
+    const err = new Error('ID de video inválido.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (!skipCache) {
+    const cachedEntry = getCachedStreamEntry(id, mode, quality);
+    if (cachedEntry?.url) return cachedEntry;
+  }
+
+  const video = await getVideoDetails(id, { skipCache });
+  const { streamObj, url } = selectStreamFromPayload(video, mode, quality);
+  return { video, streamObj, url };
+}
+
+/**
+ * Cola secuencial ligera de pre-carga (concurrencia = 1 para proteger CPU en Termux).
+ * Soporta prioridad alta (al tocar una tarjeta) y deduplica contra caché e in-flight.
+ */
+const MAX_PREFETCH_QUEUE = 4;
+const prefetchQueue = [];
 let isPrefetching = false;
-async function prefetchVideos(ids = []) {
-  if (isPrefetching || !Array.isArray(ids)) return;
-  const candidates = ids
-    .map((x) => String(x || '').trim())
-    .filter((id) => /^[a-zA-Z0-9_-]{6,20}$/.test(id) && !videoDetailsCache.has(id))
-    .slice(0, 2);
 
-  if (candidates.length === 0) return;
-
+async function drainPrefetchQueue() {
+  if (isPrefetching) return;
   isPrefetching = true;
   try {
-    for (const id of candidates) {
+    while (prefetchQueue.length > 0) {
+      const id = prefetchQueue.shift();
+      if (!id) continue;
+      if (getCachedVideo(id) || inFlightVideoRequests.has(id) || inFlightRefreshRequests.has(id)) {
+        continue;
+      }
       try {
         await getVideoDetails(id);
-      } catch {
-        // Ignorar errores silenciosos en pre-carga
+      } catch (err) {
+        console.warn(`[VidHub Prefetch] Omitido ${id}: ${err.message}`);
       }
     }
   } finally {
     isPrefetching = false;
   }
+}
+
+function prefetchVideos(ids = [], { priority = false } = {}) {
+  if (!Array.isArray(ids)) return { queued: 0, queueSize: prefetchQueue.length };
+
+  const cleanIds = [];
+  for (const raw of ids) {
+    const id = String(raw || '').trim();
+    if (!VIDEO_ID_REGEX.test(id)) continue;
+    if (cleanIds.includes(id)) continue;
+    if (getCachedVideo(id)) continue;
+    if (inFlightVideoRequests.has(id) || inFlightRefreshRequests.has(id)) continue;
+    cleanIds.push(id);
+    if (cleanIds.length >= 2) break;
+  }
+
+  let queued = 0;
+  for (const id of priority ? [...cleanIds].reverse() : cleanIds) {
+    const existingIdx = prefetchQueue.indexOf(id);
+    if (existingIdx !== -1) {
+      if (priority && existingIdx > 0) {
+        prefetchQueue.splice(existingIdx, 1);
+        prefetchQueue.unshift(id);
+      }
+      continue;
+    }
+
+    if (priority) {
+      prefetchQueue.unshift(id);
+      if (prefetchQueue.length > MAX_PREFETCH_QUEUE) {
+        prefetchQueue.pop();
+      }
+    } else {
+      if (prefetchQueue.length >= MAX_PREFETCH_QUEUE) continue;
+      prefetchQueue.push(id);
+    }
+    queued += 1;
+  }
+
+  if (prefetchQueue.length > 0 && !isPrefetching) {
+    void drainPrefetchQueue();
+  }
+
+  return { queued, queueSize: prefetchQueue.length };
 }
 
 /**
@@ -568,8 +850,9 @@ async function getPlaylistVideos(rawInput) {
     '--flat-playlist',
     '--playlist-end',
     '50',
-    '-J',
+    '--force-ipv4',
     '--no-warnings',
+    '-J',
   ]);
 
   const data = JSON.parse(stdout);
@@ -629,6 +912,7 @@ module.exports = {
   getChannelVideos,
   getPlaylistVideos,
   getVideoDetails,
+  resolveStreamDetails,
   invalidateVideoCache,
   getCacheStats,
   clearVideoCache,

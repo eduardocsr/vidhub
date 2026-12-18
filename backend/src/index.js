@@ -12,6 +12,7 @@ const {
   getChannelVideos,
   getPlaylistVideos,
   getVideoDetails,
+  resolveStreamDetails,
   invalidateVideoCache,
   getCacheStats,
   clearVideoCache,
@@ -67,7 +68,7 @@ app.get('/api/health', async (_req, res) => {
     ytdlpVersion = 'unavailable';
   }
 
-  const { cachedVideos } = getCacheStats();
+  const { cachedVideos, ttlMinutes, inFlight } = getCacheStats();
   const memoryMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
   const ffmpegAvailable = await checkFfmpegAvailable();
 
@@ -77,6 +78,8 @@ app.get('/api/health', async (_req, res) => {
     uptime: Math.floor(process.uptime()),
     memoryMb,
     cachedVideos,
+    cacheTtlMinutes: ttlMinutes,
+    inFlightExtractions: inFlight,
     ffmpegAvailable,
     autoUpdateSchedule: engineState.autoUpdateSchedule || 'weekly',
     weeklyAutoUpdate: engineState.autoUpdateSchedule !== 'off',
@@ -193,12 +196,15 @@ app.post('/api/update-engine', async (_req, res, next) => {
 });
 
 /**
- * Streaming de YouTube por bloques (chunked Range), igual que yt-dlp (http_chunk_size).
- * Google limita/corta las conexiones de rango abierto en archivos grandes, lo que rompe
- * el adelantar/retroceder en la línea de tiempo. Respondemos siempre bloques de máx. 8 MB
- * con 206 Partial Content: cada salto es una petición pequeña, rápida e independiente.
+ * Streaming de YouTube por bloques (chunked Range), optimizado para redes móviles y Tailscale.
+ * Bloque inicial de 2 MB para arranque veloz y bloques subsecuentes de hasta 4 MB con 206 Partial Content:
+ * cada salto es una petición pequeña, rápida y con timeouts estrictos para evitar sockets colgados.
  */
-const STREAM_CHUNK_BYTES = 8 * 1024 * 1024;
+const INITIAL_STREAM_CHUNK_BYTES = Number(process.env.INITIAL_STREAM_CHUNK_BYTES) || 2 * 1024 * 1024;
+const STREAM_CHUNK_BYTES = Number(process.env.STREAM_CHUNK_BYTES) || 4 * 1024 * 1024;
+const DOWNLOAD_CHUNK_BYTES = Number(process.env.DOWNLOAD_CHUNK_BYTES) || 8 * 1024 * 1024;
+const UPSTREAM_CONNECT_TIMEOUT_MS = Number(process.env.UPSTREAM_CONNECT_TIMEOUT_MS) || 15 * 1000;
+const UPSTREAM_CHUNK_IDLE_TIMEOUT_MS = Number(process.env.UPSTREAM_CHUNK_IDLE_TIMEOUT_MS) || 15 * 1000;
 
 function parseRangeHeader(header) {
   const m = /^bytes=(\d*)-(\d*)$/.exec(String(header || '').trim());
@@ -209,51 +215,138 @@ function parseRangeHeader(header) {
   };
 }
 
-function pickStreamObject(video, mode) {
-  if (mode === 'video') {
-    return video.streams?.videoWithAudio?.protocol === 'https'
-      ? video.streams.videoWithAudio
-      : video.streams?.audioOnly || null;
-  }
-  return video.streams?.audioOnly || video.streams?.videoWithAudio || null;
-}
-
-async function resolveStream(id, mode, signal, skipCache = false) {
-  const video = await getVideoDetails(id, { skipCache });
-  const streamObj = pickStreamObject(video, mode);
-  const url = streamObj?.url || (mode === 'video' ? video.videoUrl : video.audioUrl);
-  if (!url) return { video, streamObj, url: null };
-
-  // Respetar `available_at` (~5s en videos oficiales / VEVO)
-  if (streamObj?.availableAt) {
-    const waitMs = streamObj.availableAt * 1000 - Date.now() + 300;
-    if (waitMs > 0 && waitMs < 15000 && !signal.aborted) {
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
+function attachClientAbort(req, res, controller) {
+  const onDisconnect = () => {
+    if (!res.writableEnded && !controller.signal.aborted) {
+      controller.abort();
     }
-  }
-  return { video, streamObj, url };
+  };
+  req.on('close', onDisconnect);
+  res.on('close', onDisconnect);
+  return () => {
+    req.off('close', onDisconnect);
+    res.off('close', onDisconnect);
+  };
 }
 
-function fetchUpstreamRange(resolved, rangeValue, signal) {
-  return fetch(resolved.url, {
-    signal,
-    headers: {
-      ...(resolved.streamObj?.httpHeaders || { 'User-Agent': 'Mozilla/5.0' }),
-      Range: rangeValue,
-    },
+async function waitForAvailability(availableAt, signal) {
+  if (!availableAt) return;
+  const waitMs = availableAt * 1000 - Date.now() + 300;
+  if (waitMs <= 0 || waitMs >= 15000 || signal.aborted) return;
+  await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, waitMs);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
   });
 }
 
-async function writeWebBody(body, res, signal) {
-  let written = 0;
-  for await (const chunk of body) {
-    if (signal.aborted || res.destroyed) break;
-    written += chunk.length;
-    if (!res.write(chunk)) {
-      await once(res, 'drain');
-    }
+async function resolveStream(id, mode, signal, skipCache = false) {
+  const resolved = await resolveStreamDetails(id, mode, '360', { skipCache });
+  if (!resolved.url) return resolved;
+
+  // Respetar `available_at` (~5s en videos oficiales / VEVO)
+  await waitForAvailability(resolved.streamObj?.availableAt, signal);
+  return resolved;
+}
+
+async function fetchUpstreamRange(resolved, rangeValue, parentSignal) {
+  const reqController = new AbortController();
+  let timedOut = false;
+
+  const onParentAbort = () => reqController.abort();
+  if (parentSignal.aborted) {
+    reqController.abort();
+  } else {
+    parentSignal.addEventListener('abort', onParentAbort, { once: true });
   }
-  return written;
+
+  const connectTimer = setTimeout(() => {
+    timedOut = true;
+    reqController.abort();
+  }, UPSTREAM_CONNECT_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(resolved.url, {
+      signal: reqController.signal,
+      headers: {
+        ...(resolved.streamObj?.httpHeaders || { 'User-Agent': 'Mozilla/5.0' }),
+        Range: rangeValue,
+      },
+    });
+    clearTimeout(connectTimer);
+    return {
+      response,
+      cleanup: () => {
+        parentSignal.removeEventListener('abort', onParentAbort);
+      },
+      abortUpstream: () => {
+        if (!reqController.signal.aborted) reqController.abort();
+      },
+    };
+  } catch (err) {
+    clearTimeout(connectTimer);
+    parentSignal.removeEventListener('abort', onParentAbort);
+    if (timedOut) {
+      const timeoutErr = new Error('Tiempo de espera agotado conectando con el origen del stream.');
+      timeoutErr.statusCode = 504;
+      throw timeoutErr;
+    }
+    throw err;
+  }
+}
+
+async function writeWebBody(body, res, parentSignal, abortUpstream) {
+  let written = 0;
+  const reader = body.getReader();
+  let completedNormally = false;
+
+  try {
+    while (true) {
+      if (parentSignal.aborted || res.destroyed) break;
+
+      let idleTimer;
+      const readResult = await Promise.race([
+        reader.read(),
+        new Promise((_, reject) => {
+          idleTimer = setTimeout(() => {
+            const err = new Error('Stream detenido por inactividad del origen.');
+            err.code = 'STREAM_IDLE_TIMEOUT';
+            reject(err);
+          }, UPSTREAM_CHUNK_IDLE_TIMEOUT_MS);
+        }),
+      ]).finally(() => {
+        clearTimeout(idleTimer);
+      });
+
+      if (readResult.done) {
+        completedNormally = true;
+        break;
+      }
+
+      const chunk = readResult.value;
+      if (!chunk || chunk.length === 0) continue;
+      if (parentSignal.aborted || res.destroyed) break;
+
+      written += chunk.length;
+      if (!res.write(chunk)) {
+        // Escuchar `drain` con `signal` evita fugas si el cliente cierra bajo backpressure
+        await once(res, 'drain', { signal: parentSignal });
+      }
+    }
+    return written;
+  } finally {
+    if (!completedNormally) {
+      try { await reader.cancel(); } catch {}
+      if (typeof abortUpstream === 'function') abortUpstream();
+    }
+    try { reader.releaseLock(); } catch {}
+  }
 }
 
 /**
@@ -266,16 +359,24 @@ async function openRangeWithRetry(id, mode, rangeValue, signal, state) {
   if (!state.resolved.url) return { noUrl: true };
   if (signal.aborted) return { aborted: true };
 
-  let upstream = await fetchUpstreamRange(state.resolved, rangeValue, signal);
-  if (upstream.status === 403 || upstream.status === 410) {
-    upstream.body?.cancel().catch(() => {});
+  let attempt = await fetchUpstreamRange(state.resolved, rangeValue, signal);
+  if (attempt.response.status === 403 || attempt.response.status === 410) {
+    console.warn(`[VidHub Stream] ${id} (${mode}) devolvió ${attempt.response.status}; invalidando caché y reintentando...`);
+    attempt.response.body?.cancel().catch(() => {});
+    attempt.abortUpstream();
+    attempt.cleanup();
+
     invalidateVideoCache(id);
     state.resolved = await resolveStream(id, mode, signal, true);
     if (!state.resolved.url) return { noUrl: true };
     if (signal.aborted) return { aborted: true };
-    upstream = await fetchUpstreamRange(state.resolved, rangeValue, signal);
+    attempt = await fetchUpstreamRange(state.resolved, rangeValue, signal);
   }
-  return { upstream };
+  return {
+    upstream: attempt.response,
+    cleanupUpstream: attempt.cleanup,
+    abortUpstream: attempt.abortUpstream,
+  };
 }
 
 function formatFfmpegHeaders(headersObj) {
@@ -286,53 +387,22 @@ function formatFfmpegHeaders(headersObj) {
     .join('\r\n') + '\r\n';
 }
 
-/**
- * Remuxing al vuelo en 720p / 1080p usando ffmpeg -c copy (sin recodificar, mínimo CPU en Termux).
- */
-async function streamHdWithFfmpeg(req, res, next, quality) {
-  let aborted = false;
-  let ffProc = null;
-  res.on('close', () => {
-    aborted = true;
-    if (ffProc && !ffProc.killed) {
-      try { ffProc.kill('SIGKILL'); } catch {}
-    }
-  });
-
-  try {
-    const startSec = Math.max(0, Number(req.query.start) || 0);
-    const video = await getVideoDetails(req.params.id, { skipCache: false });
-    const hdVideo =
-      quality === '1080'
-        ? (video.streams?.video1080 || video.streams?.video720)
-        : (video.streams?.video720 || video.streams?.video1080);
-    const audio = video.streams?.audioOnly;
-
-    if (!hdVideo?.url || !audio?.url) {
-      return false; // Indicar fallback automático a 360p progresivo
-    }
-
-    const latestAvailableAt = Math.max(hdVideo.availableAt || 0, audio.availableAt || 0);
-    if (latestAvailableAt > 0) {
-      const waitMs = latestAvailableAt * 1000 - Date.now() + 300;
-      if (waitMs > 0 && waitMs < 15000 && !aborted) {
-        await new Promise((r) => setTimeout(r, waitMs));
-      }
-    }
-    if (aborted) return true;
-
+function runFfmpegRemuxAttempt({ hdVideo, audio, startSec, res, isAborted, setActiveProc }) {
+  return new Promise((resolve) => {
     const vHeaders = formatFfmpegHeaders(hdVideo.httpHeaders);
     const aHeaders = formatFfmpegHeaders(audio.httpHeaders);
 
     const ffArgs = [
       '-hide_banner',
       '-loglevel', 'error',
+      '-rw_timeout', '15000000',
       '-reconnect', '1',
       '-reconnect_streamed', '1',
       '-reconnect_delay_max', '3',
       ...(startSec > 0 ? ['-ss', String(startSec)] : []),
       '-headers', vHeaders,
       '-i', hdVideo.url,
+      '-rw_timeout', '15000000',
       '-reconnect', '1',
       '-reconnect_streamed', '1',
       '-reconnect_delay_max', '3',
@@ -347,41 +417,129 @@ async function streamHdWithFfmpeg(req, res, next, quality) {
       'pipe:1',
     ];
 
-    res.status(200);
-    res.setHeader('Content-Type', 'video/mp4');
-    res.setHeader('Cache-Control', 'no-store');
-
-    ffProc = spawn('ffmpeg', ffArgs, {
+    const ffProc = spawn('ffmpeg', ffArgs, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    setActiveProc(ffProc);
 
-    ffProc.stdout.pipe(res);
+    let sentBytes = false;
+    let stderrText = '';
+
+    ffProc.stdout.on('data', (chunk) => {
+      if (isAborted() || res.destroyed) {
+        try { ffProc.kill('SIGKILL'); } catch {}
+        return;
+      }
+      if (!sentBytes) {
+        sentBytes = true;
+        res.status(200);
+        res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('Cache-Control', 'no-store');
+      }
+      if (!res.write(chunk)) {
+        ffProc.stdout.pause();
+        res.once('drain', () => {
+          if (!isAborted() && !ffProc.killed) ffProc.stdout.resume();
+        });
+      }
+    });
 
     ffProc.stderr.on('data', (chunk) => {
       const msg = chunk.toString().trim();
-      if (msg && !aborted) console.error('[VidHub ffmpeg]:', msg);
+      if (msg) {
+        stderrText += `${msg}\n`;
+        if (!isAborted()) console.error('[VidHub ffmpeg]:', msg);
+      }
     });
 
     ffProc.on('error', (err) => {
-      if (!aborted && !res.headersSent) next(err);
-      else if (!res.writableEnded) res.end();
+      resolve({ sentBytes, code: -1, stderrText: err.message });
     });
 
-    ffProc.on('close', () => {
-      if (!res.writableEnded) res.end();
+    ffProc.on('close', (code) => {
+      if (sentBytes && !res.writableEnded && !res.destroyed) {
+        res.end();
+      }
+      resolve({ sentBytes, code, stderrText });
     });
+  });
+}
 
-    return true;
+/**
+ * Remuxing al vuelo en 720p / 1080p usando ffmpeg -c copy (sin recodificar, mínimo CPU en Termux).
+ * Si las URLs cacheadas devuelven 403/410 antes del primer byte, invalida caché y reintenta una vez.
+ */
+async function streamHdWithFfmpeg(req, res, next, quality) {
+  const controller = new AbortController();
+  let ffProc = null;
+  const detachDisconnect = attachClientAbort(req, res, controller);
+  const onAbort = () => {
+    if (ffProc && !ffProc.killed) {
+      try { ffProc.kill('SIGKILL'); } catch {}
+    }
+  };
+  controller.signal.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    const startSec = Math.max(0, Number(req.query.start) || 0);
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const skipCache = attempt > 0;
+      const video = await getVideoDetails(req.params.id, { skipCache });
+      const hdVideo =
+        quality === '1080'
+          ? (video.streams?.video1080 || video.streams?.video720)
+          : (video.streams?.video720 || video.streams?.video1080);
+      const audio = video.streams?.audioOnly;
+
+      if (!hdVideo?.url || !audio?.url) {
+        return false; // Indicar fallback automático a 360p progresivo
+      }
+
+      const latestAvailableAt = Math.max(hdVideo.availableAt || 0, audio.availableAt || 0);
+      await waitForAvailability(latestAvailableAt, controller.signal);
+      if (controller.signal.aborted) return true;
+
+      const result = await runFfmpegRemuxAttempt({
+        hdVideo,
+        audio,
+        startSec,
+        res,
+        isAborted: () => controller.signal.aborted,
+        setActiveProc: (proc) => {
+          ffProc = proc;
+        },
+      });
+
+      if (result.sentBytes || controller.signal.aborted) {
+        return true;
+      }
+
+      const looksExpired = /403|410|Forbidden|Gone|Server returned 4/i.test(result.stderrText);
+      if (attempt === 0 && looksExpired) {
+        console.warn(`[VidHub ffmpeg] ${req.params.id} falló antes del primer byte; invalidando caché y reintentando...`);
+        invalidateVideoCache(req.params.id);
+        continue;
+      }
+
+      // Si ffmpeg falló sin enviar bytes, caer automáticamente a 360p progresivo
+      return false;
+    }
+
+    return false;
   } catch (err) {
-    if (!aborted && !res.headersSent) next(err);
+    if (!controller.signal.aborted && !res.headersSent) next(err);
     return true;
+  } finally {
+    controller.signal.removeEventListener('abort', onAbort);
+    detachDisconnect();
   }
 }
 
 /**
  * 6. GET /api/stream/:id?type=video|audio&quality=360|720|1080&start=segundos
- * Reproducción con soporte completo para adelantar/retroceder (206 por bloques) y HD 720p/1080p con ffmpeg -c copy.
+ * Reproducción con soporte estricto HTTP 206 Partial Content por bloques y HD 720p/1080p con ffmpeg -c copy.
  */
 app.get('/api/stream/:id', async (req, res, next) => {
   const mode = req.query.type === 'audio' ? 'audio' : 'video';
@@ -396,20 +554,22 @@ app.get('/api/stream/:id', async (req, res, next) => {
   }
 
   const controller = new AbortController();
-  res.on('close', () => {
-    if (!res.writableEnded) controller.abort();
-  });
+  const detachDisconnect = attachClientAbort(req, res, controller);
+  let cleanupUpstream = null;
 
   try {
     const parsed = parseRangeHeader(req.headers.range);
 
     let upstreamRange;
     if (!parsed) {
-      upstreamRange = `bytes=0-${STREAM_CHUNK_BYTES - 1}`;
+      upstreamRange = `bytes=0-${INITIAL_STREAM_CHUNK_BYTES - 1}`;
     } else if (parsed.start === null) {
       upstreamRange = req.headers.range; // rango sufijo (bytes=-N)
     } else {
-      const maxEnd = parsed.start + STREAM_CHUNK_BYTES - 1;
+      const chunkBudget = parsed.start === 0 && parsed.end === null
+        ? INITIAL_STREAM_CHUNK_BYTES
+        : STREAM_CHUNK_BYTES;
+      const maxEnd = parsed.start + chunkBudget - 1;
       const end = parsed.end === null ? maxEnd : Math.min(parsed.end, maxEnd);
       upstreamRange = `bytes=${parsed.start}-${end}`;
     }
@@ -421,7 +581,8 @@ app.get('/api/stream/:id', async (req, res, next) => {
       return res.status(404).json({ error: 'No se encontró un stream compatible para este video.' });
     }
 
-    const { upstream } = result;
+    const { upstream, abortUpstream } = result;
+    cleanupUpstream = result.cleanupUpstream;
 
     if (upstream.status === 416) {
       upstream.body?.cancel().catch(() => {});
@@ -435,17 +596,19 @@ app.get('/api/stream/:id', async (req, res, next) => {
       return res.status(502).json({ error: `Error obteniendo stream desde origen (${upstream.status}).` });
     }
 
-    res.status(206);
+    const contentRange = upstream.headers.get('content-range');
+    const contentLength = upstream.headers.get('content-length');
+    const isPartial = upstream.status === 206 && Boolean(contentRange);
+
+    res.status(isPartial ? 206 : 200);
     res.setHeader(
       'Content-Type',
       upstream.headers.get('content-type') || (mode === 'video' ? 'video/mp4' : 'audio/mp4')
     );
     res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Cache-Control', 'private, max-age=3600');
-    const contentLength = upstream.headers.get('content-length');
+    res.setHeader('Cache-Control', 'private, max-age=1800');
     if (contentLength) res.setHeader('Content-Length', contentLength);
-    const contentRange = upstream.headers.get('content-range');
-    if (contentRange) res.setHeader('Content-Range', contentRange);
+    if (isPartial) res.setHeader('Content-Range', contentRange);
 
     if (req.method === 'HEAD') {
       upstream.body?.cancel().catch(() => {});
@@ -453,16 +616,22 @@ app.get('/api/stream/:id', async (req, res, next) => {
     }
 
     if (upstream.body) {
-      await writeWebBody(upstream.body, res, controller.signal);
+      await writeWebBody(upstream.body, res, controller.signal, abortUpstream);
     }
     if (!res.writableEnded && !res.destroyed) res.end();
   } catch (err) {
     if (err.name === 'AbortError' || controller.signal.aborted) return;
+    if (err.code === 'STREAM_IDLE_TIMEOUT') {
+      console.warn(`[VidHub Stream] Timeout de inactividad en ${req.params.id} (${mode})`);
+    }
     if (res.headersSent) {
       res.destroy();
       return;
     }
     next(err);
+  } finally {
+    if (typeof cleanupUpstream === 'function') cleanupUpstream();
+    detachDisconnect();
   }
 });
 
@@ -472,9 +641,7 @@ app.get('/api/stream/:id', async (req, res, next) => {
  */
 app.get('/api/download/:id', async (req, res, next) => {
   const controller = new AbortController();
-  res.on('close', () => {
-    if (!res.writableEnded) controller.abort();
-  });
+  const detachDisconnect = attachClientAbort(req, res, controller);
 
   try {
     const mode = req.query.type === 'video' ? 'video' : 'audio';
@@ -483,49 +650,55 @@ app.get('/api/download/:id', async (req, res, next) => {
     let total = null;
 
     while (total === null || start < total) {
-      const rangeValue = `bytes=${start}-${start + STREAM_CHUNK_BYTES - 1}`;
+      const rangeValue = `bytes=${start}-${start + DOWNLOAD_CHUNK_BYTES - 1}`;
       const result = await openRangeWithRetry(req.params.id, mode, rangeValue, controller.signal, state);
       if (result.aborted) return;
       if (result.noUrl) {
         return res.status(404).json({ error: 'No se encontró un stream descargable para este video.' });
       }
 
-      const { upstream } = result;
-      if (upstream.status !== 206 && upstream.status !== 200) {
-        upstream.body?.cancel().catch(() => {});
-        if (!res.headersSent) {
-          return res.status(502).json({ error: `Error obteniendo stream (${upstream.status}).` });
+      const { upstream, cleanupUpstream, abortUpstream } = result;
+      try {
+        if (upstream.status !== 206 && upstream.status !== 200) {
+          upstream.body?.cancel().catch(() => {});
+          if (!res.headersSent) {
+            return res.status(502).json({ error: `Error obteniendo stream (${upstream.status}).` });
+          }
+          res.destroy();
+          return;
         }
-        res.destroy();
-        return;
+
+        if (total === null) {
+          const cr = upstream.headers.get('content-range');
+          const m = /\/(\d+)$/.exec(cr || '');
+          total = m ? Number(m[1]) : Number(upstream.headers.get('content-length') || 0);
+
+          const ext = mode === 'video' ? 'mp4' : 'm4a';
+          const safeTitle =
+            String(state.resolved?.video?.title || req.params.id)
+              .replace(/[^\w\s.-]/g, '')
+              .trim()
+              .slice(0, 80) || req.params.id;
+
+          res.status(200);
+          res.setHeader(
+            'Content-Type',
+            upstream.headers.get('content-type') || (mode === 'video' ? 'video/mp4' : 'audio/mp4')
+          );
+          if (total > 0) res.setHeader('Content-Length', String(total));
+          res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}.${ext}"`);
+        }
+
+        const written = upstream.body
+          ? await writeWebBody(upstream.body, res, controller.signal, abortUpstream)
+          : 0;
+        if (controller.signal.aborted) return;
+        if (written === 0) break; // evitar bucle infinito si el origen no entrega datos
+        start += written;
+        if (upstream.status === 200) break; // el origen entregó el archivo completo de una vez
+      } finally {
+        if (typeof cleanupUpstream === 'function') cleanupUpstream();
       }
-
-      if (total === null) {
-        const cr = upstream.headers.get('content-range');
-        const m = /\/(\d+)$/.exec(cr || '');
-        total = m ? Number(m[1]) : Number(upstream.headers.get('content-length') || 0);
-
-        const ext = mode === 'video' ? 'mp4' : 'm4a';
-        const safeTitle =
-          String(state.resolved?.video?.title || req.params.id)
-            .replace(/[^\w\s.-]/g, '')
-            .trim()
-            .slice(0, 80) || req.params.id;
-
-        res.status(200);
-        res.setHeader(
-          'Content-Type',
-          upstream.headers.get('content-type') || (mode === 'video' ? 'video/mp4' : 'audio/mp4')
-        );
-        if (total > 0) res.setHeader('Content-Length', String(total));
-        res.setHeader('Content-Disposition', `attachment; filename="${safeTitle}.${ext}"`);
-      }
-
-      const written = upstream.body ? await writeWebBody(upstream.body, res, controller.signal) : 0;
-      if (controller.signal.aborted) return;
-      if (written === 0) break; // evitar bucle infinito si el origen no entrega datos
-      start += written;
-      if (upstream.status === 200) break; // el origen entregó el archivo completo de una vez
     }
 
     if (!res.writableEnded && !res.destroyed) res.end();
@@ -536,17 +709,29 @@ app.get('/api/download/:id', async (req, res, next) => {
       return;
     }
     next(err);
+  } finally {
+    detachDisconnect();
   }
 });
 
 /**
- * 8. POST /api/prefetch
- * Pre-carga en caché los siguientes videos de la cola para que el cambio de canción/video sea casi instantáneo.
+ * 8. POST /api/prefetch y GET /api/prefetch/:id
+ * Pre-carga ligera en caché (máx. 1 proceso a la vez) para acelerar el primer Play.
  */
 app.post('/api/prefetch', (req, res) => {
-  const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
-  prefetchVideos(ids);
-  res.status(202).json({ status: 'queued', count: Math.min(2, ids.length) });
+  const bodyIds = Array.isArray(req.body?.ids)
+    ? req.body.ids
+    : req.body?.id
+      ? [req.body.id]
+      : [];
+  const priority = Boolean(req.body?.priority);
+  const summary = prefetchVideos(bodyIds, { priority });
+  res.status(202).json({ status: 'queued', count: summary.queued, queueSize: summary.queueSize });
+});
+
+app.get('/api/prefetch/:id', (req, res) => {
+  const summary = prefetchVideos([req.params.id], { priority: true });
+  res.status(202).json({ status: 'queued', count: summary.queued, queueSize: summary.queueSize });
 });
 
 /**
@@ -726,14 +911,32 @@ app.get('/api/local-stream/:filename', (req, res) => {
     res.setHeader('Content-Length', String(end - start + 1));
     res.setHeader('Content-Type', contentType);
     if (req.method === 'HEAD') return res.end();
-    fs.createReadStream(filePath, { start, end }).pipe(res);
+    const readStream = fs.createReadStream(filePath, { start, end });
+    const destroyStream = () => {
+      if (!readStream.destroyed) readStream.destroy();
+    };
+    req.on('close', destroyStream);
+    res.on('close', destroyStream);
+    readStream.on('error', () => {
+      if (!res.writableEnded) res.destroy();
+    });
+    readStream.pipe(res);
   } else {
     res.status(200);
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Length', String(fileSize));
     res.setHeader('Content-Type', contentType);
     if (req.method === 'HEAD') return res.end();
-    fs.createReadStream(filePath).pipe(res);
+    const readStream = fs.createReadStream(filePath);
+    const destroyStream = () => {
+      if (!readStream.destroyed) readStream.destroy();
+    };
+    req.on('close', destroyStream);
+    res.on('close', destroyStream);
+    readStream.on('error', () => {
+      if (!res.writableEnded) res.destroy();
+    });
+    readStream.pipe(res);
   }
 });
 
