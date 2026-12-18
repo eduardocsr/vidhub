@@ -1040,9 +1040,7 @@ export default function App() {
             });
           }}
           repeatMode={repeatMode}
-          onCycleRepeatMode={() => {
-            const order = ['off', 'all', 'one'];
-            const next = order[(order.indexOf(repeatMode) + 1) % order.length];
+          onSetRepeatMode={(next) => {
             setRepeatMode(next);
             showToast(
               next === 'one'
@@ -1060,27 +1058,23 @@ export default function App() {
             });
           }}
           playbackRate={playbackRate}
-          onCyclePlaybackRate={() => {
-            const idx = PLAYBACK_RATES.indexOf(playbackRate);
-            const next = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length];
+          onSetPlaybackRate={(next) => {
             setPlaybackRate(next);
             showToast(`Velocidad ${next}x`);
           }}
           videoQuality={videoQuality}
           ffmpegAvailable={Boolean(health?.ffmpegAvailable)}
-          onCycleVideoQuality={() => {
-            if (!health?.ffmpegAvailable) {
+          onSetVideoQuality={(next) => {
+            if (next !== '360' && !health?.ffmpegAvailable) {
               showToast('Instala ffmpeg en Termux (pkg install ffmpeg -y) para activar 720p y 1080p');
               return;
             }
-            const idx = VIDEO_QUALITIES.indexOf(videoQuality);
-            const next = VIDEO_QUALITIES[(idx + 1) % VIDEO_QUALITIES.length];
             setVideoQuality(next);
             showToast(
               next === '1080'
-                ? 'Calidad 1080p Full HD (ffmpeg -c copy)'
+                ? 'Calidad 1080p Full HD'
                 : next === '720'
-                  ? 'Calidad 720p HD (ffmpeg -c copy)'
+                  ? 'Calidad 720p HD'
                   : 'Calidad 360p (ahorro de datos)'
             );
           }}

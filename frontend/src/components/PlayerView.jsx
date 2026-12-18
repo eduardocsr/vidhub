@@ -19,7 +19,7 @@ import {
   Repeat,
   Repeat1,
   Shuffle,
-  Gauge,
+  SlidersHorizontal,
   RotateCcw,
   RotateCw,
 } from 'lucide-react';
@@ -57,13 +57,13 @@ export default function PlayerView({
   autoPlayNext = true,
   onToggleAutoPlayNext,
   repeatMode = 'off', // 'off' | 'all' | 'one'
-  onCycleRepeatMode,
+  onSetRepeatMode,
   shuffleEnabled = false,
   onToggleShuffle,
   playbackRate = 1,
-  onCyclePlaybackRate,
+  onSetPlaybackRate,
   videoQuality = '360',
-  onCycleVideoQuality,
+  onSetVideoQuality,
   ffmpegAvailable = false,
   onPlayNext,
   onPlayPrev,
@@ -94,6 +94,7 @@ export default function PlayerView({
   const [noteDraft, setNoteDraft] = useState('');
   const [descOpen, setDescOpen] = useState(false);
   const [chaptersExpanded, setChaptersExpanded] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
 
   const activeMediaEl = () => {
     if (bgHandoffRef.current && audioRef.current) return audioRef.current;
@@ -594,7 +595,7 @@ export default function PlayerView({
             {/* Columna Principal */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
               {/* Barra superior de control de vista */}
-              {/* Barra superior de control de vista (compacta y limpia en móvil y PC) */}
+              {/* Barra superior limpia y espaciosa (sin recortes en móvil) */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <button
                   onClick={onMinimize}
@@ -603,75 +604,46 @@ export default function PlayerView({
                     alignItems: 'center',
                     gap: 5,
                     padding: '6px 0',
-                    fontSize: '0.83rem',
+                    fontSize: '0.84rem',
                     fontWeight: 700,
                     color: 'var(--text-secondary)',
                     whiteSpace: 'nowrap',
                   }}
                 >
                   <ChevronDown size={18} />
-                  <span><span className="hide-mobile-text">Seguir </span>Explorar</span>
+                  <span>Explorar</span>
                 </button>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflowX: 'auto', scrollbarWidth: 'none' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   {hasPrev && (
-                    <button onClick={onPlayPrev} className="btn-outline" style={{ padding: '8px 11px' }} title="Anterior">
+                    <button onClick={onPlayPrev} className="btn-outline" style={{ padding: '8px 10px' }} title="Anterior">
                       <SkipBack size={14} />
                     </button>
                   )}
                   {hasNext && (
-                    <button onClick={onPlayNext} className="btn-outline" style={{ padding: '8px 11px' }} title="Siguiente">
+                    <button onClick={onPlayNext} className="btn-outline" style={{ padding: '8px 10px' }} title="Siguiente">
                       <SkipForward size={14} />
                     </button>
                   )}
                   <button
-                    onClick={onToggleShuffle}
-                    className={`btn-outline ${shuffleEnabled ? 'active' : ''}`}
-                    style={{ padding: '8px 11px' }}
-                    title={shuffleEnabled ? 'Aleatorio activado' : 'Activar modo aleatorio'}
+                    onClick={() => setOptionsOpen(true)}
+                    className={`btn-outline tabular ${
+                      (videoQuality !== '360' && ffmpegAvailable) || playbackRate !== 1 || shuffleEnabled || repeatMode !== 'off'
+                        ? 'active'
+                        : ''
+                    }`}
+                    style={{ padding: '8px 12px', fontSize: '0.78rem' }}
+                    title="Opciones de calidad, velocidad y reproducción"
                   >
-                    <Shuffle size={14} />
+                    <SlidersHorizontal size={14} />
+                    <span>
+                      {mode === 'video' ? `${ffmpegAvailable ? videoQuality : '360'}p` : `${playbackRate}x`}
+                      {mode === 'video' && playbackRate !== 1 ? ` · ${playbackRate}x` : ''}
+                    </span>
                   </button>
-                  <button
-                    onClick={onCycleRepeatMode}
-                    className={`btn-outline ${repeatMode !== 'off' ? 'active' : ''}`}
-                    style={{ padding: '8px 11px' }}
-                    title={
-                      repeatMode === 'one'
-                        ? 'Repetir esta canción'
-                        : repeatMode === 'all'
-                          ? 'Repetir lista completa'
-                          : 'Repetir desactivado'
-                    }
-                  >
-                    {repeatMode === 'one' ? <Repeat1 size={14} /> : <Repeat size={14} />}
-                  </button>
-                  <button
-                    onClick={onCyclePlaybackRate}
-                    className={`btn-outline tabular ${playbackRate !== 1 ? 'active' : ''}`}
-                    style={{ padding: '8px 11px', fontSize: '0.76rem' }}
-                    title="Velocidad de reproducción"
-                  >
-                    <Gauge size={14} />
-                    <span>{playbackRate}x</span>
-                  </button>
-                  {mode === 'video' && (
-                    <button
-                      onClick={onCycleVideoQuality}
-                      className={`btn-outline tabular ${videoQuality !== '360' && ffmpegAvailable ? 'active' : ''}`}
-                      style={{ padding: '8px 11px', fontSize: '0.76rem' }}
-                      title={
-                        ffmpegAvailable
-                          ? 'Cambiar calidad (360p / 720p / 1080p)'
-                          : 'Instala ffmpeg en Termux (pkg install ffmpeg) para 720p/1080p'
-                      }
-                    >
-                      <span>{ffmpegAvailable ? `${videoQuality}p` : '360p'}</span>
-                    </button>
-                  )}
-                  <button onClick={triggerPictureInPicture} className="btn-outline" style={{ padding: '8px 13px' }}>
+                  <button onClick={triggerPictureInPicture} className="btn-outline" style={{ padding: '8px 12px' }}>
                     <PictureInPicture2 size={15} />
-                    <span><span className="hide-mobile-text">Ventana </span>Flotante</span>
+                    <span>Flotante</span>
                   </button>
                 </div>
               </div>
@@ -1249,6 +1221,123 @@ export default function PlayerView({
           </div>
         )}
       </div>
+
+      {/* PANEL DESLIZABLE INTUITIVO: OPCIONES DE REPRODUCCIÓN */}
+      {optionsOpen && (
+        <div className="sheet-backdrop" onClick={() => setOptionsOpen(false)}>
+          <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-handle" />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 18 }}>
+              <h3 style={{ margin: 0, fontSize: '1.12rem', fontWeight: 800 }}>Opciones de reproducción</h3>
+              <button onClick={() => setOptionsOpen(false)} className="icon-action-btn">
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* 1. Calidad de video */}
+            <div style={{ marginBottom: 20 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                <span style={{ fontSize: '0.88rem', fontWeight: 700 }}>Calidad de video</span>
+                <span style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
+                  {ffmpegAvailable ? 'FFmpeg HD activo' : 'Solo 360p (instala ffmpeg para HD)'}
+                </span>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                {[
+                  { id: '360', label: '360p', sub: 'Ahorro datos' },
+                  { id: '720', label: '720p', sub: 'HD' },
+                  { id: '1080', label: '1080p', sub: 'Full HD' },
+                ].map((q) => {
+                  const locked = q.id !== '360' && !ffmpegAvailable;
+                  const active = (ffmpegAvailable ? videoQuality : '360') === q.id;
+                  return (
+                    <button
+                      key={q.id}
+                      onClick={() => {
+                        onSetVideoQuality(q.id);
+                        if (!locked) setOptionsOpen(false);
+                      }}
+                      className={`filter-pill ${active ? 'active' : ''}`}
+                      style={{
+                        borderRadius: 16,
+                        padding: '11px 8px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        gap: 2,
+                        opacity: locked ? 0.45 : 1,
+                      }}
+                    >
+                      <span className="tabular" style={{ fontSize: '0.9rem', fontWeight: 800 }}>{q.label}</span>
+                      <span style={{ fontSize: '0.7rem', opacity: 0.78 }}>{q.sub}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 2. Velocidad de reproducción */}
+            <div style={{ marginBottom: 20 }}>
+              <div style={{ fontSize: '0.88rem', fontWeight: 700, marginBottom: 10 }}>Velocidad</div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 7 }}>
+                {[0.75, 1, 1.25, 1.5, 2].map((rate) => {
+                  const active = playbackRate === rate;
+                  return (
+                    <button
+                      key={rate}
+                      onClick={() => onSetPlaybackRate(rate)}
+                      className={`filter-pill tabular ${active ? 'active' : ''}`}
+                      style={{ borderRadius: 14, padding: '10px 4px', textAlign: 'center', fontSize: '0.8rem' }}
+                    >
+                      {rate === 1 ? '1x' : `${rate}x`}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 3. Aleatorio y Repetir */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Shuffle size={16} style={{ color: 'var(--text-secondary)' }} />
+                  <span style={{ fontSize: '0.88rem', fontWeight: 700 }}>Modo aleatorio</span>
+                </div>
+                <button
+                  onClick={onToggleShuffle}
+                  className={`ios-switch ${shuffleEnabled ? 'on' : ''}`}
+                  aria-pressed={shuffleEnabled}
+                >
+                  <span className="ios-switch-knob" />
+                </button>
+              </div>
+
+              <div>
+                <div style={{ fontSize: '0.88rem', fontWeight: 700, marginBottom: 9, display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Repeat size={16} style={{ color: 'var(--text-secondary)' }} />
+                  <span>Repetir</span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                  {[
+                    { id: 'off', label: 'Off' },
+                    { id: 'all', label: 'Toda la lista' },
+                    { id: 'one', label: '1 canción' },
+                  ].map((rep) => (
+                    <button
+                      key={rep.id}
+                      onClick={() => onSetRepeatMode(rep.id)}
+                      className={`filter-pill ${repeatMode === rep.id ? 'active' : ''}`}
+                      style={{ borderRadius: 14, padding: '10px 6px', textAlign: 'center', fontSize: '0.8rem' }}
+                    >
+                      {rep.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MINI-REPRODUCTOR FLOTANTE CUANDO ESTÁ MINIMIZADO */}
       {!expanded && videoData && (

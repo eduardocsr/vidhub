@@ -780,10 +780,10 @@ button {
   background: #000000;
 }
 
-/* Toast elegante */
+/* Toast elegante (abajo sobre el dock para no tapar controles superiores) */
 .toast-banner {
   position: fixed;
-  top: 76px;
+  bottom: calc(92px + env(safe-area-inset-bottom, 0px));
   left: 50%;
   transform: translateX(-50%);
   z-index: 80;
@@ -798,6 +798,7 @@ button {
   max-width: calc(100vw - 32px);
   overflow: hidden;
   text-overflow: ellipsis;
+  pointer-events: none;
 }
 
 /* Tarjeta limpia de Capítulos / Tracklist */
