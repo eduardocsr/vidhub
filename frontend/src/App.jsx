@@ -747,14 +747,66 @@ export default function App() {
     );
   };
 
-  // Progreso de visualización
-  const handleProgressUpdate = useCallback((video, pct) => {
+  // Restaurar automáticamente el video activo si el navegador/acceso directo en Samsung recargó la pestaña
+  const sessionRestoredRef = useRef(false);
+  useEffect(() => {
+    if (sessionRestoredRef.current) return;
+    sessionRestoredRef.current = true;
+    const savedSession = readLocal('vidhub_active_session', null);
+    if (
+      savedSession?.video?.id &&
+      savedSession.updatedAt &&
+      Date.now() - savedSession.updatedAt < 45 * 60 * 1000
+    ) {
+      if (savedSession.mode === 'audio' || savedSession.mode === 'video') {
+        setPlayerMode(savedSession.mode);
+      }
+      handlePlayById(
+        savedSession.video.id,
+        savedSession.video,
+        savedSession.time || 0,
+        { expand: savedSession.expanded !== false }
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Progreso de visualización + persistencia de sesión activa (para volver al video al tocar el icono en Samsung)
+  const lastSessionSaveRef = useRef(0);
+  const handleProgressUpdate = useCallback((video, pct, timeSec = 0) => {
     setWatchedMap((prev) => {
       const prevPct = prev[video.id] || 0;
       if (Math.abs(pct - prevPct) < 4 && pct < 95) return prev;
       return { ...prev, [video.id]: Math.max(prevPct, pct) };
     });
-  }, []);
+
+    const now = Date.now();
+    if (now - lastSessionSaveRef.current > 2000 && video?.id) {
+      lastSessionSaveRef.current = now;
+      try {
+        localStorage.setItem(
+          'vidhub_active_session',
+          JSON.stringify({
+            video: {
+              id: video.id,
+              title: video.title,
+              channel: video.channel,
+              channelHandle: video.channelHandle || null,
+              channelId: video.channelId || null,
+              duration: video.duration || null,
+              thumbnail: video.thumbnail || null,
+            },
+            time: Math.floor(timeSec || 0),
+            mode: playerMode,
+            expanded: playerExpanded,
+            updatedAt: now,
+          })
+        );
+      } catch {
+        // Ignorar si storage está lleno
+      }
+    }
+  }, [playerMode, playerExpanded]);
 
   // Guardar URL del servidor / Tailscale y actualizar motor
   const handleSaveServerUrl = async (nextUrl) => {
@@ -827,6 +879,7 @@ export default function App() {
           onClosePlayer={() => {
             setPlayerExpanded(false);
             setCurrentVideoData(null);
+            localStorage.removeItem('vidhub_active_session');
           }}
           mode={playerMode}
           onChangeMode={(m) => {

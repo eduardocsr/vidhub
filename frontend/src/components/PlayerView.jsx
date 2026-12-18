@@ -69,6 +69,7 @@ export default function PlayerView({
   const mediaRetryRef = useRef(0);
   const bgHandoffRef = useRef(false);
   const isPlayingRef = useRef(false);
+  const lastActivePlayAtRef = useRef(0);
   const audioUnlockedRef = useRef(false);
 
   const [isPlaying, setIsPlaying] = useState(true);
@@ -146,7 +147,11 @@ export default function PlayerView({
       if (document.visibilityState === 'hidden') {
         // Si está en Picture-in-Picture nativo, no interferir
         if (document.pictureInPictureElement === videoEl) return;
-        const wasActive = !videoEl.paused || isPlayingRef.current;
+
+        // En Samsung/Chrome el navegador a veces pausa <video> 50ms ANTES de disparar visibilitychange;
+        // comprobamos si estuvo reproduciendo en los últimos 2 segundos.
+        const recentlyPlaying = Date.now() - lastActivePlayAtRef.current < 2000;
+        const wasActive = !videoEl.paused || isPlayingRef.current || recentlyPlaying;
         if (!wasActive) return;
 
         const t = videoEl.currentTime || savedTimeRef.current || 0;
@@ -154,7 +159,7 @@ export default function PlayerView({
         videoEl.pause();
 
         const audioSrc = videoData.offlineBlobUrl || api.getStreamUrl(videoData.id, 'audio', serverUrl);
-        if (audioEl.src !== audioSrc) {
+        if (!audioEl.src || !audioEl.src.includes(encodeURIComponent(videoData.id))) {
           audioEl.src = audioSrc;
         }
         const startBg = () => {
@@ -179,8 +184,6 @@ export default function PlayerView({
         const t = audioEl.currentTime || savedTimeRef.current || 0;
         const resumePlay = !audioEl.paused;
         audioEl.pause();
-        audioEl.removeAttribute('src');
-        audioEl.load();
         if (t > 0) {
           try { videoEl.currentTime = t; } catch {}
         }
@@ -293,6 +296,12 @@ export default function PlayerView({
         };
         videoEl.addEventListener('loadedmetadata', onLoaded, { once: true });
         videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+
+        // Dejar lista la cabecera del audio (preload=metadata) para relevo instantáneo al salir de la pantalla en Samsung
+        if (audioRef.current) {
+          audioRef.current.preload = 'metadata';
+          audioRef.current.src = offlineSrc || api.getStreamUrl(videoData.id, 'audio', serverUrl);
+        }
       }
     }
 
@@ -388,12 +397,15 @@ export default function PlayerView({
     const d = el.duration || videoData?.duration || 0;
 
     savedTimeRef.current = t;
+    if (!el.paused) {
+      lastActivePlayAtRef.current = Date.now();
+    }
     setCurrentTime(t);
     if (d > 0 && Number.isFinite(d)) {
       setDuration(d);
       const pct = Math.round((t / d) * 100);
       if (onProgressUpdate && videoData?.id && pct > 0) {
-        onProgressUpdate(videoData, pct);
+        onProgressUpdate(videoData, pct, t);
       }
     }
 
@@ -619,11 +631,15 @@ export default function PlayerView({
                   onTimeUpdate={handleTimeUpdate}
                   onWaiting={() => setBuffering(true)}
                   onPlaying={() => {
+                    lastActivePlayAtRef.current = Date.now();
                     setBuffering(false);
                     setIsPlaying(true);
                   }}
                   onCanPlay={() => setBuffering(false)}
-                  onPlay={() => setIsPlaying(true)}
+                  onPlay={() => {
+                    lastActivePlayAtRef.current = Date.now();
+                    setIsPlaying(true);
+                  }}
                   onPause={() => {
                     if (!bgHandoffRef.current) setIsPlaying(false);
                   }}
