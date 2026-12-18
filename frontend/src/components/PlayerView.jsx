@@ -93,6 +93,8 @@ export default function PlayerView({
   const bgHandoffRef = useRef(false);
   const isPlayingRef = useRef(false);
   const lastActivePlayAtRef = useRef(0);
+  const explicitUserPausedRef = useRef(false);
+  const lastVideoInteractAtRef = useRef(0);
   const audioUnlockedRef = useRef(false);
   const hdOffsetRef = useRef(0);
   const bgPreloadTimerRef = useRef(null);
@@ -286,13 +288,14 @@ export default function PlayerView({
       if (!videoEl || !audioEl) return;
 
       if (document.visibilityState === 'hidden') {
-        // Si está en Picture-in-Picture nativo, no interferir
+        // Si está en Picture-in-Picture nativo o el usuario pausó manualmente, NO iniciar audio en segundo plano
         if (document.pictureInPictureElement === videoEl) return;
+        if (explicitUserPausedRef.current) return;
 
-        // En Samsung/Chrome el navegador a veces pausa <video> 50ms ANTES de disparar visibilitychange;
-        // comprobamos si estuvo reproduciendo en los últimos 2 segundos.
-        const recentlyPlaying = Date.now() - lastActivePlayAtRef.current < 2000;
-        const wasActive = !videoEl.paused || isPlayingRef.current || recentlyPlaying;
+        // En Samsung/Chrome el navegador a veces pausa <video> ~50-150ms ANTES de disparar visibilitychange;
+        // comprobamos una ventana corta (450ms) solo si no hubo pausa manual del usuario.
+        const recentlyPlaying = Date.now() - lastActivePlayAtRef.current < 450;
+        const wasActive = !videoEl.paused || (isPlayingRef.current && recentlyPlaying) || recentlyPlaying;
         if (!wasActive) return;
 
         const t = videoEl.currentTime || savedTimeRef.current || 0;
@@ -304,6 +307,7 @@ export default function PlayerView({
           audioEl.src = audioSrc;
         }
         const startBg = () => {
+          if (explicitUserPausedRef.current || !bgHandoffRef.current) return;
           if (t > 0) {
             try { audioEl.currentTime = t; } catch {}
           }
@@ -323,13 +327,18 @@ export default function PlayerView({
       } else if (document.visibilityState === 'visible' && bgHandoffRef.current) {
         bgHandoffRef.current = false;
         const t = audioEl.currentTime || savedTimeRef.current || 0;
-        const resumePlay = !audioEl.paused;
+        const resumePlay = !audioEl.paused && !explicitUserPausedRef.current;
         audioEl.pause();
         if (t > 0) {
           try { videoEl.currentTime = t; } catch {}
         }
         if (resumePlay) {
           videoEl.play().catch(() => {});
+        } else {
+          explicitUserPausedRef.current = true;
+          lastActivePlayAtRef.current = 0;
+          watchdog.markUserPause();
+          setIsPlaying(false);
         }
       }
     };
@@ -347,6 +356,8 @@ export default function PlayerView({
   // Pausar cuando se dispara el temporizador de apagado
   useEffect(() => {
     if (!pauseSignal) return;
+    explicitUserPausedRef.current = true;
+    lastActivePlayAtRef.current = 0;
     watchdog.markUserPause();
     if (videoRef.current) videoRef.current.pause();
     if (audioRef.current) audioRef.current.pause();
@@ -360,6 +371,8 @@ export default function PlayerView({
     let effectCancelled = false;
     const isNewVideo = prevVideoIdRef.current !== videoData.id;
     bgHandoffRef.current = false;
+    explicitUserPausedRef.current = false;
+    lastActivePlayAtRef.current = 0;
     watchdog.resetForNewMedia();
     if (bgPreloadTimerRef.current) {
       clearTimeout(bgPreloadTimerRef.current);
@@ -546,11 +559,14 @@ export default function PlayerView({
   // Mantener referencias frescas para los handlers de Media Session (evita closures obsoletos)
   mediaHandlersRef.current = {
     play: () => {
+      explicitUserPausedRef.current = false;
       watchdog.markUserPlay();
       const el = activeMediaEl();
       if (el) el.play().then(() => setIsPlaying(true)).catch(() => {});
     },
     pause: () => {
+      explicitUserPausedRef.current = true;
+      lastActivePlayAtRef.current = 0;
       watchdog.markUserPause();
       const el = activeMediaEl();
       if (el) el.pause();
@@ -620,6 +636,7 @@ export default function PlayerView({
   }, [videoData?.id, videoData?.title, videoData?.channel, videoData?.thumbnail, mode, hasNext, hasPrev]);
 
   const handleMediaEnded = () => {
+    lastActivePlayAtRef.current = 0;
     watchdog.onMediaEnded();
     if (repeatMode === 'one') {
       const el = activeMediaEl();
@@ -731,9 +748,12 @@ export default function PlayerView({
     const el = activeMediaEl();
     if (!el) return;
     if (el.paused) {
+      explicitUserPausedRef.current = false;
       watchdog.markUserPlay();
       el.play().then(() => setIsPlaying(true)).catch(() => {});
     } else {
+      explicitUserPausedRef.current = true;
+      lastActivePlayAtRef.current = 0;
       watchdog.markUserPause();
       el.pause();
       setIsPlaying(false);
@@ -969,6 +989,12 @@ export default function PlayerView({
                     playsInline
                     preload="auto"
                     poster={videoData?.thumbnail || undefined}
+                    onPointerDown={() => {
+                      lastVideoInteractAtRef.current = Date.now();
+                    }}
+                    onClick={() => {
+                      lastVideoInteractAtRef.current = Date.now();
+                    }}
                     onTimeUpdate={handleTimeUpdate}
                     onWaiting={() => {
                       setBuffering(true);
@@ -979,6 +1005,7 @@ export default function PlayerView({
                       watchdog.onMediaStalled();
                     }}
                     onPlaying={() => {
+                      explicitUserPausedRef.current = false;
                       lastActivePlayAtRef.current = Date.now();
                       setBuffering(false);
                       setIsPlaying(true);
@@ -992,12 +1019,20 @@ export default function PlayerView({
                       }
                     }}
                     onPlay={() => {
+                      explicitUserPausedRef.current = false;
                       lastActivePlayAtRef.current = Date.now();
                       setIsPlaying(true);
                       watchdog.markUserPlay();
                     }}
                     onPause={(e) => {
-                      if (!bgHandoffRef.current) setIsPlaying(false);
+                      if (!bgHandoffRef.current) {
+                        setIsPlaying(false);
+                        // Si el usuario tocó el video (controles nativos) antes de pausar, marcar pausa manual explícita
+                        if (Date.now() - lastVideoInteractAtRef.current < 1200) {
+                          explicitUserPausedRef.current = true;
+                          lastActivePlayAtRef.current = 0;
+                        }
+                      }
                       watchdog.onMediaPause(e.currentTarget);
                     }}
                     onEnded={handleMediaEnded}
