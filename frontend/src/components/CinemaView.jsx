@@ -16,8 +16,8 @@ const MOVIE_GENRES = [
 export default function CinemaView({
   serverUrl,
   api,
-  watchedMap,
-  favorites,
+  watchedMap = {},
+  favorites = [],
   onPlayMovie,
   onPlayLiveTv,
   onPlayLocalMovie,

@@ -1249,12 +1249,17 @@ export default function App() {
             {activeTab === 'home' && appExperience === 'cinema' && (
               <CinemaView
                 serverUrl={serverUrl}
+                api={api}
+                watchedMap={watchedMap}
+                favorites={favorites}
                 onPlayMovie={(movie, list) => {
                   setPlayerMode('video');
                   handlePlayVideo(movie, list);
                 }}
-                onPlayLiveChannel={handlePlayLiveTv}
+                onPlayLiveTv={handlePlayLiveTv}
                 onPlayLocalMovie={handlePlayLocalMovie}
+                onToggleFavorite={handleToggleFavorite}
+                onOpenCollectionPicker={setCollectionTargetVideo}
                 showToast={showToast}
               />
             )}
