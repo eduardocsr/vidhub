@@ -1,0 +1,17 @@
+{
+  "name": "VidHub",
+  "short_name": "VidHub",
+  "description": "Servidor personal de streaming de YouTube sin anuncios",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090c",
+  "theme_color": "#09090c",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

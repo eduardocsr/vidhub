@@ -1,0 +1,16 @@
+{
+  "name": "vidhub-backend",
+  "version": "1.0.0",
+  "description": "Servidor personal de streaming de YouTube sin anuncios para Node.js en Termux (Android)",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

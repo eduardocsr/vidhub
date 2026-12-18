@@ -1,0 +1,1004 @@
+import React, { useEffect, useRef, useState } from 'react';
+import Hls from 'hls.js';
+import {
+  ChevronDown,
+  PictureInPicture2,
+  Heart,
+  Download,
+  Pencil,
+  ListPlus,
+  Play,
+  Pause,
+  X,
+  Headphones,
+  Film,
+  Check,
+  Loader2,
+  SkipForward,
+  SkipBack,
+  Repeat,
+} from 'lucide-react';
+import { formatDuration, formatCompactCount, getChannelKey } from '../utils/format';
+import { api } from '../services/api';
+import { CompactVideoRow } from './VideoCard';
+
+export default function PlayerView({
+  serverUrl,
+  videoData,
+  loadingVideo,
+  expanded,
+  onExpand,
+  onMinimize,
+  onClosePlayer,
+  mode,
+  onChangeMode,
+  sponsorSegments = [],
+  sponsorBlockEnabled = true,
+  initialSeekTime = null,
+  onClearInitialSeek,
+  isFavorite,
+  isOfflineSaved,
+  downloadingOffline,
+  onToggleFavorite,
+  onDownloadOffline,
+  onSaveNote,
+  onOpenCollectionPicker,
+  followedChannels,
+  onToggleFollowChannel,
+  onOpenChannel,
+  onProgressUpdate,
+  relatedVideos = [],
+  onPlayVideo,
+  autoPlayNext = true,
+  onToggleAutoPlayNext,
+  onPlayNext,
+  onPlayPrev,
+  hasNext = false,
+  hasPrev = false,
+  pauseSignal,
+  showToast,
+}) {
+  const videoRef = useRef(null);
+  const audioRef = useRef(null);
+  const hlsRef = useRef(null);
+  const savedTimeRef = useRef(0);
+  const lastSkippedRef = useRef(-1);
+  const prevVideoIdRef = useRef(null);
+  const mediaRetryRef = useRef(0);
+
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [buffering, setBuffering] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [descOpen, setDescOpen] = useState(false);
+  const [chaptersExpanded, setChaptersExpanded] = useState(false);
+
+  const activeMediaEl = () => (mode === 'audio' ? audioRef.current : videoRef.current);
+
+  // Pausar cuando se dispara el temporizador de apagado
+  useEffect(() => {
+    if (!pauseSignal) return;
+    if (videoRef.current) videoRef.current.pause();
+    if (audioRef.current) audioRef.current.pause();
+    setIsPlaying(false);
+  }, [pauseSignal]);
+
+  // Configurar fuente de reproducción cortando inmediatamente cualquier conexión previa
+  useEffect(() => {
+    if (!videoData?.id) return undefined;
+
+    const isNewVideo = prevVideoIdRef.current !== videoData.id;
+    mediaRetryRef.current = 0;
+    if (isNewVideo) {
+      prevVideoIdRef.current = videoData.id;
+      savedTimeRef.current = 0;
+      lastSkippedRef.current = -1;
+      setCurrentTime(0);
+      setDuration(videoData.duration || 0);
+      setDescOpen(false);
+      setNoteOpen(false);
+    }
+
+    const resumeAt =
+      initialSeekTime !== null && initialSeekTime !== undefined
+        ? Number(initialSeekTime)
+        : isNewVideo
+          ? 0
+          : savedTimeRef.current || 0;
+
+    if (initialSeekTime !== null && onClearInitialSeek) {
+      onClearInitialSeek();
+    }
+
+    // Limpiar instancia HLS y abortar conexiones HTTP abiertas del video anterior de inmediato
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.pause();
+      videoRef.current.removeAttribute('src');
+      videoRef.current.load();
+    }
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.removeAttribute('src');
+      audioRef.current.load();
+    }
+
+    if (mode === 'audio') {
+      const audioEl = audioRef.current;
+      if (!audioEl) return undefined;
+
+      const src = videoData.offlineBlobUrl || api.getStreamUrl(videoData.id, 'audio', serverUrl);
+      setBuffering(true);
+      audioEl.src = src;
+      const onLoaded = () => {
+        if (resumeAt > 0) {
+          try { audioEl.currentTime = resumeAt; } catch {}
+        }
+        setBuffering(false);
+      };
+      audioEl.addEventListener('loadedmetadata', onLoaded, { once: true });
+      audioEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+    } else {
+      const videoEl = videoRef.current;
+      if (!videoEl) return undefined;
+
+      const offlineSrc = videoData.offlineBlobUrl;
+      const isLiveHlsOnly =
+        !offlineSrc &&
+        videoData.streams?.videoWithAudio?.protocol === 'm3u8_native' &&
+        videoData.hlsUrl;
+
+      setBuffering(true);
+
+      if (isLiveHlsOnly && Hls.isSupported()) {
+        const hls = new Hls({ enableWorker: true, maxBufferLength: 30 });
+        hlsRef.current = hls;
+        hls.loadSource(videoData.hlsUrl);
+        hls.attachMedia(videoEl);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          setBuffering(false);
+          videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+        });
+      } else {
+        const streamSrc = offlineSrc || api.getStreamUrl(videoData.id, 'video', serverUrl);
+        videoEl.src = streamSrc;
+        const onLoaded = () => {
+          if (resumeAt > 0) {
+            try { videoEl.currentTime = resumeAt; } catch {}
+          }
+          setBuffering(false);
+        };
+        videoEl.addEventListener('loadedmetadata', onLoaded, { once: true });
+        videoEl.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+      }
+    }
+
+    return () => {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoData?.id, videoData?.offlineBlobUrl, mode, serverUrl]);
+
+  // Integración Media Session API (Controles en pantalla bloqueada en Android / iOS / Windows)
+  useEffect(() => {
+    if (!videoData || !('mediaSession' in navigator)) return;
+
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: videoData.title || 'VidHub',
+        artist: videoData.channel || 'VidHub Personal',
+        album: mode === 'audio' ? 'VidHub · Segundo Plano' : 'VidHub · Sin Anuncios',
+        artwork: videoData.thumbnail
+          ? [{ src: videoData.thumbnail, sizes: '512x512', type: 'image/jpeg' }]
+          : [],
+      });
+
+      navigator.mediaSession.setActionHandler('play', () => {
+        const el = activeMediaEl();
+        if (el) el.play();
+      });
+      navigator.mediaSession.setActionHandler('pause', () => {
+        const el = activeMediaEl();
+        if (el) el.pause();
+      });
+      navigator.mediaSession.setActionHandler('seekbackward', () => {
+        const el = activeMediaEl();
+        if (el) el.currentTime = Math.max(0, el.currentTime - 10);
+      });
+      navigator.mediaSession.setActionHandler('seekforward', () => {
+        const el = activeMediaEl();
+        if (el) el.currentTime = Math.min(el.duration || Infinity, el.currentTime + 10);
+      });
+      navigator.mediaSession.setActionHandler('nexttrack', hasNext && onPlayNext ? () => onPlayNext() : null);
+      navigator.mediaSession.setActionHandler('previoustrack', hasPrev && onPlayPrev ? () => onPlayPrev() : null);
+    } catch {
+      // Algunos navegadores restringen handlers parciales
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoData?.id, videoData?.title, mode, hasNext, hasPrev]);
+
+  const handleMediaEnded = () => {
+    setIsPlaying(false);
+    if (autoPlayNext && hasNext && onPlayNext) {
+      onPlayNext();
+    }
+  };
+
+  // Recuperación automática ante fallos de red o enlaces expirados (1 reintento silencioso)
+  const handleMediaError = (e) => {
+    const el = e.currentTarget;
+    const src = el.getAttribute('src');
+    if (!src || !videoData?.id) return; // error de limpieza al cambiar de video: ignorar
+    if (src.startsWith('blob:')) {
+      setBuffering(false);
+      showToast('No se pudo reproducir el archivo offline');
+      return;
+    }
+    if (mediaRetryRef.current < 1) {
+      mediaRetryRef.current += 1;
+      const resumeAt = savedTimeRef.current || 0;
+      const sep = src.includes('?') ? '&' : '?';
+      el.src = `${src.split('&retry=')[0]}${sep}retry=${Date.now()}`;
+      el.addEventListener(
+        'loadedmetadata',
+        () => {
+          if (resumeAt > 0) {
+            try { el.currentTime = resumeAt; } catch {}
+          }
+        },
+        { once: true }
+      );
+      el.play().catch(() => {});
+      return;
+    }
+    setBuffering(false);
+    setIsPlaying(false);
+    showToast('No se pudo reproducir este video. Prueba con otro o actualiza el motor.');
+  };
+
+  const handleTimeUpdate = (e) => {
+    const el = e.currentTarget;
+    const t = el.currentTime || 0;
+    const d = el.duration || videoData?.duration || 0;
+
+    savedTimeRef.current = t;
+    setCurrentTime(t);
+    if (d > 0 && Number.isFinite(d)) {
+      setDuration(d);
+      const pct = Math.round((t / d) * 100);
+      if (onProgressUpdate && videoData?.id && pct > 0) {
+        onProgressUpdate(videoData, pct);
+      }
+    }
+
+    // SponsorBlock automático
+    if (sponsorBlockEnabled && sponsorSegments.length > 0) {
+      for (const seg of sponsorSegments) {
+        if (t >= seg.start && t < seg.end - 0.4 && Math.abs(lastSkippedRef.current - seg.start) > 2) {
+          lastSkippedRef.current = seg.start;
+          el.currentTime = seg.end;
+          showToast('Segmento patrocinado saltado · SponsorBlock');
+          break;
+        }
+      }
+    }
+  };
+
+  const togglePlayPause = () => {
+    const el = activeMediaEl();
+    if (!el) return;
+    if (el.paused) {
+      el.play().then(() => setIsPlaying(true)).catch(() => {});
+    } else {
+      el.pause();
+      setIsPlaying(false);
+    }
+  };
+
+  const handleSwitchMode = (nextMode) => {
+    if (nextMode === mode) return;
+    const el = activeMediaEl();
+    if (el) {
+      savedTimeRef.current = el.currentTime || 0;
+    }
+    onChangeMode(nextMode);
+  };
+
+  const triggerPictureInPicture = async () => {
+    try {
+      if (mode === 'audio') {
+        handleSwitchMode('video');
+        showToast('Cambiado a video; toca Ventana Flotante de nuevo para abrir PiP');
+        return;
+      }
+      const videoEl = videoRef.current;
+      if (videoEl && document.pictureInPictureEnabled && !videoEl.disablePictureInPicture) {
+        if (document.pictureInPictureElement) {
+          await document.exitPictureInPicture();
+        } else {
+          await videoEl.requestPictureInPicture();
+          onMinimize();
+          return;
+        }
+      } else {
+        onMinimize();
+        showToast('Reproductor minimizado en barra flotante');
+      }
+    } catch {
+      onMinimize();
+      showToast('Reproductor minimizado en barra flotante');
+    }
+  };
+
+  const handleSaveNoteSubmit = (e) => {
+    e.preventDefault();
+    const txt = noteDraft.trim();
+    if (!txt || !videoData) return;
+    onSaveNote({
+      videoId: videoData.id,
+      videoTitle: videoData.title,
+      thumbnail: videoData.thumbnail,
+      channel: videoData.channel,
+      timestamp: Math.floor(currentTime),
+      text: txt,
+    });
+    setNoteDraft('');
+    setNoteOpen(false);
+  };
+
+  if (!videoData && !loadingVideo) return null;
+
+  const chKey = getChannelKey(videoData);
+  const isFollowed =
+    chKey && followedChannels.some((c) => c.key.toLowerCase() === String(chKey).toLowerCase());
+
+  return (
+    <>
+      {/* ELEMENTOS MULTIMEDIA PERSISTENTES (Nunca se destruyen al minimizar) */}
+      <audio
+        ref={audioRef}
+        onTimeUpdate={handleTimeUpdate}
+        onWaiting={() => setBuffering(true)}
+        onPlaying={() => {
+          setBuffering(false);
+          setIsPlaying(true);
+        }}
+        onCanPlay={() => setBuffering(false)}
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
+        onEnded={handleMediaEnded}
+        onError={handleMediaError}
+        style={{ display: 'none' }}
+      />
+
+      {/* VISTA EXPANDIDA DEL REPRODUCTOR */}
+      <div style={{ display: expanded ? 'block' : 'none' }}>
+        {loadingVideo && !videoData ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div className="skeleton" style={{ width: '100%', aspectRatio: '16/9', borderRadius: 22 }} />
+            <div className="skeleton" style={{ height: 32, width: '75%' }} />
+            <div className="skeleton" style={{ height: 64, width: '100%' }} />
+          </div>
+        ) : (
+          <div className="player-layout">
+            {/* Columna Principal */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+              {/* Barra superior de control de vista */}
+              {/* Barra superior de control de vista (compacta y limpia en móvil y PC) */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <button
+                  onClick={onMinimize}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    padding: '6px 0',
+                    fontSize: '0.83rem',
+                    fontWeight: 700,
+                    color: 'var(--text-secondary)',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <ChevronDown size={18} />
+                  <span><span className="hide-mobile-text">Seguir </span>Explorar</span>
+                </button>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflowX: 'auto', scrollbarWidth: 'none' }}>
+                  {hasPrev && (
+                    <button onClick={onPlayPrev} className="btn-outline" style={{ padding: '8px 11px' }} title="Anterior">
+                      <SkipBack size={14} />
+                    </button>
+                  )}
+                  {hasNext && (
+                    <button onClick={onPlayNext} className="btn-outline" style={{ padding: '8px 11px' }} title="Siguiente">
+                      <SkipForward size={14} />
+                    </button>
+                  )}
+                  <button
+                    onClick={onToggleAutoPlayNext}
+                    className={`btn-outline ${autoPlayNext ? 'active' : ''}`}
+                    style={{ padding: '8px 12px' }}
+                    title="Reproducción continua automática"
+                  >
+                    <Repeat size={14} />
+                    <span>Auto</span>
+                  </button>
+                  <button onClick={triggerPictureInPicture} className="btn-outline" style={{ padding: '8px 13px' }}>
+                    <PictureInPicture2 size={15} />
+                    <span><span className="hide-mobile-text">Ventana </span>Flotante</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Selector segmentado: Video HD vs Segundo Plano (Audio) */}
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  padding: 4,
+                  borderRadius: 16,
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border-subtle)',
+                  gap: 4,
+                }}
+              >
+                <button
+                  onClick={() => handleSwitchMode('video')}
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 12,
+                    fontSize: '0.81rem',
+                    fontWeight: 700,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 7,
+                    background: mode === 'video' ? 'var(--accent)' : 'transparent',
+                    color: mode === 'video' ? '#ffffff' : 'var(--text-secondary)',
+                    transition: 'all 0.18s ease',
+                  }}
+                >
+                  <Film size={15} />
+                  <span>Video HD</span>
+                </button>
+                <button
+                  onClick={() => handleSwitchMode('audio')}
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 12,
+                    fontSize: '0.81rem',
+                    fontWeight: 700,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 7,
+                    background: mode === 'audio' ? 'var(--accent)' : 'transparent',
+                    color: mode === 'audio' ? '#ffffff' : 'var(--text-secondary)',
+                    transition: 'all 0.18s ease',
+                  }}
+                >
+                  <Headphones size={15} />
+                  <span>Segundo Plano · Audio</span>
+                </button>
+              </div>
+
+              {/* Escenario de Video */}
+              <div className="video-stage" style={{ display: mode === 'video' ? 'block' : 'none', position: 'relative' }}>
+                <video
+                  ref={videoRef}
+                  controls
+                  playsInline
+                  poster={videoData?.thumbnail || undefined}
+                  onTimeUpdate={handleTimeUpdate}
+                  onWaiting={() => setBuffering(true)}
+                  onPlaying={() => {
+                    setBuffering(false);
+                    setIsPlaying(true);
+                  }}
+                  onCanPlay={() => setBuffering(false)}
+                  onPlay={() => setIsPlaying(true)}
+                  onPause={() => setIsPlaying(false)}
+                  onEnded={handleMediaEnded}
+                  onError={handleMediaError}
+                />
+                {buffering && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: 14,
+                      left: 14,
+                      padding: '6px 12px',
+                      borderRadius: 999,
+                      background: 'rgba(9, 9, 12, 0.82)',
+                      backdropFilter: 'blur(8px)',
+                      color: '#ffffff',
+                      fontSize: '0.76rem',
+                      fontWeight: 700,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 7,
+                      pointerEvents: 'none',
+                    }}
+                  >
+                    <Loader2 size={14} style={{ animation: 'spin 0.9s linear infinite', color: 'var(--accent)' }} />
+                    <span>Conectando stream directo sin anuncios...</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Escenario de Audio en Segundo Plano */}
+              {mode === 'audio' && videoData && (
+                <div
+                  style={{
+                    padding: 22,
+                    borderRadius: 22,
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border-subtle)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 16,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+                    {videoData.thumbnail && (
+                      <img
+                        src={videoData.thumbnail}
+                        alt={videoData.title}
+                        style={{
+                          width: 88,
+                          height: 88,
+                          borderRadius: 18,
+                          objectFit: 'cover',
+                          flexShrink: 0,
+                          border: '1px solid var(--border-subtle)',
+                        }}
+                      />
+                    )}
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <span
+                        style={{
+                          display: 'inline-block',
+                          padding: '3px 10px',
+                          borderRadius: 999,
+                          fontSize: '0.73rem',
+                          fontWeight: 700,
+                          background: 'var(--success-soft)',
+                          color: 'var(--success)',
+                          marginBottom: 8,
+                        }}
+                      >
+                        Activo con pantalla bloqueada · M4A puro
+                      </span>
+                      <div style={{ fontSize: '0.96rem', fontWeight: 800, lineHeight: 1.35 }}>
+                        {videoData.title}
+                      </div>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 4 }}>
+                        {videoData.channel}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Barra de progreso de audio interactiva */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <button
+                      onClick={togglePlayPause}
+                      className="dock-plus-btn"
+                      style={{ width: 42, height: 42, margin: 0 }}
+                    >
+                      {isPlaying ? <Pause size={18} /> : <Play size={18} />}
+                    </button>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(1, Math.floor(duration || videoData.duration || 100))}
+                      value={Math.floor(currentTime)}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (audioRef.current) audioRef.current.currentTime = val;
+                        setCurrentTime(val);
+                      }}
+                      style={{ flex: 1, accentColor: 'var(--accent)' }}
+                    />
+                    <span className="tabular" style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                      {formatDuration(currentTime)} / {formatDuration(duration || videoData.duration)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Título y estadísticas */}
+              {videoData && (
+                <>
+                  <div>
+                    <h1 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, lineHeight: 1.38 }}>
+                      {videoData.title}
+                    </h1>
+                    <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 6 }}>
+                      {formatCompactCount(videoData.viewCount)
+                        ? `${formatCompactCount(videoData.viewCount)} vistas · `
+                        : ''}
+                      Stream limpio sin anuncios
+                      {sponsorBlockEnabled && sponsorSegments.length > 0
+                        ? ` · ${sponsorSegments.length} segmentos SponsorBlock detectados`
+                        : ''}
+                    </div>
+                  </div>
+
+                  {/* Fila ordenada de acciones rápidas */}
+                  <div className="pills-row">
+                    <button
+                      onClick={() => onToggleFavorite(videoData)}
+                      className="btn-outline"
+                      style={
+                        isFavorite
+                          ? { borderColor: 'var(--accent)', color: 'var(--accent)', background: 'var(--accent-soft)' }
+                          : undefined
+                      }
+                    >
+                      <Heart size={15} fill={isFavorite ? 'currentColor' : 'none'} />
+                      <span>{isFavorite ? 'En Favoritos' : 'Favorito'}</span>
+                    </button>
+
+                    <button
+                      onClick={() => onDownloadOffline(videoData, 'audio')}
+                      disabled={downloadingOffline}
+                      className="btn-outline"
+                      style={
+                        isOfflineSaved
+                          ? { borderColor: 'var(--success)', color: 'var(--success)', background: 'var(--success-soft)' }
+                          : undefined
+                      }
+                    >
+                      {downloadingOffline ? (
+                        <Loader2 size={15} style={{ animation: 'spin 1s linear infinite' }} />
+                      ) : isOfflineSaved ? (
+                        <Check size={15} />
+                      ) : (
+                        <Download size={15} />
+                      )}
+                      <span>
+                        {downloadingOffline
+                          ? 'Guardando...'
+                          : isOfflineSaved
+                            ? 'Offline listo'
+                            : 'Descargar offline'}
+                      </span>
+                    </button>
+
+                    <button onClick={() => setNoteOpen((v) => !v)} className="btn-outline">
+                      <Pencil size={15} />
+                      <span>Guardar nota</span>
+                    </button>
+
+                    <button onClick={() => onOpenCollectionPicker(videoData)} className="btn-outline">
+                      <ListPlus size={16} />
+                      <span>Colección</span>
+                    </button>
+                  </div>
+
+                  {/* Formulario limpio para Nota con marca de tiempo */}
+                  {noteOpen && (
+                    <form
+                      onSubmit={handleSaveNoteSubmit}
+                      style={{
+                        padding: 16,
+                        borderRadius: 18,
+                        background: 'var(--bg-surface)',
+                        border: '1px solid var(--border-strong)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem' }}>
+                        <strong>
+                          Nota en minuto{' '}
+                          <span className="tabular" style={{ color: 'var(--accent)' }}>
+                            {formatDuration(currentTime)}
+                          </span>
+                        </strong>
+                        <button type="button" onClick={() => setNoteOpen(false)} style={{ color: 'var(--text-secondary)' }}>
+                          Cancelar
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        autoFocus
+                        value={noteDraft}
+                        onChange={(e) => setNoteDraft(e.target.value)}
+                        placeholder="Escribe tu idea o apunte de este momento..."
+                        style={{
+                          padding: '10px 13px',
+                          borderRadius: 12,
+                          border: '1px solid var(--border-subtle)',
+                          background: 'var(--bg-base)',
+                          color: 'var(--text-primary)',
+                          fontSize: '0.86rem',
+                          outline: 'none',
+                        }}
+                      />
+                      <button type="submit" className="btn-primary" style={{ alignSelf: 'flex-end' }}>
+                        Guardar en Biblioteca
+                      </button>
+                    </form>
+                  )}
+
+                  {/* Tarjeta del canal con suscripción en 1 clic */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      padding: '14px 16px',
+                      borderRadius: 20,
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    <div
+                      onClick={() => {
+                        if (chKey) {
+                          onMinimize();
+                          onOpenChannel({ key: chKey, name: videoData.channel });
+                        }
+                      }}
+                      style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, cursor: chKey ? 'pointer' : 'default' }}
+                    >
+                      <div
+                        style={{
+                          width: 42,
+                          height: 42,
+                          borderRadius: 999,
+                          background: 'var(--accent)',
+                          color: '#fff',
+                          fontWeight: 800,
+                          fontSize: '0.88rem',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {(videoData.channel || 'VH').slice(0, 2).toUpperCase()}
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, fontSize: '0.93rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {videoData.channel}
+                        </div>
+                        <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {videoData.channelHandle || videoData.channelId || 'Canal de YouTube'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {chKey && (
+                      <button
+                        onClick={() =>
+                          onToggleFollowChannel({
+                            key: chKey,
+                            name: videoData.channel,
+                            handleDisplay: videoData.channelHandle || chKey,
+                          })
+                        }
+                        className={isFollowed ? 'btn-outline' : 'btn-primary'}
+                      >
+                        {isFollowed ? 'Siguiendo' : '+ Seguir'}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Lista ordenada de Capítulos / Tracklist si el video los incluye */}
+                  {Array.isArray(videoData.chapters) && videoData.chapters.length > 0 && (() => {
+                    const chList = videoData.chapters;
+                    const activeIdx = chList.findIndex((ch, i) => {
+                      const start = Number(ch.startTime || 0);
+                      const end = ch.endTime
+                        ? Number(ch.endTime)
+                        : i < chList.length - 1
+                          ? Number(chList[i + 1].startTime || Infinity)
+                          : Infinity;
+                      return currentTime >= start && currentTime < end;
+                    });
+                    const activeChapter = activeIdx !== -1 ? chList[activeIdx] : null;
+
+                    return (
+                      <div className="chapters-card">
+                        <div className="chapters-header">
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <span style={{ fontSize: '0.88rem', fontWeight: 800 }}>Capítulos</span>
+                              <span className="badge-new tabular">{chList.length} pistas</span>
+                            </div>
+                            {activeChapter && (
+                              <div
+                                style={{
+                                  fontSize: '0.76rem',
+                                  color: 'var(--text-secondary)',
+                                  marginTop: 3,
+                                  whiteSpace: 'nowrap',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                }}
+                              >
+                                Sonando: {activeChapter.title}
+                              </div>
+                            )}
+                          </div>
+
+                          {chList.length > 5 && (
+                            <button
+                              onClick={() => setChaptersExpanded((v) => !v)}
+                              style={{
+                                fontSize: '0.78rem',
+                                fontWeight: 700,
+                                color: 'var(--accent)',
+                                whiteSpace: 'nowrap',
+                                padding: '4px 6px',
+                              }}
+                            >
+                              {chaptersExpanded ? 'Compactar' : 'Ampliar'}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className={`chapters-list ${chaptersExpanded ? 'expanded' : ''}`}>
+                          {chList.map((ch, idx) => {
+                            const isCurrent = idx === activeIdx;
+                            return (
+                              <button
+                                key={`${ch.startTime}-${idx}`}
+                                onClick={() => {
+                                  const el = activeMediaEl();
+                                  if (el) el.currentTime = Number(ch.startTime || 0);
+                                }}
+                                className={`chapter-row ${isCurrent ? 'active' : ''}`}
+                              >
+                                <span className="chapter-time-pill tabular">
+                                  {formatDuration(ch.startTime || 0, { allowLive: false })}
+                                </span>
+                                <span className="chapter-title">{ch.title}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Descripción / Letra desplegable limpia */}
+                  {videoData.description && (
+                    <div
+                      onClick={() => setDescOpen((v) => !v)}
+                      style={{
+                        padding: 16,
+                        borderRadius: 18,
+                        background: 'var(--bg-surface)',
+                        border: '1px solid var(--border-subtle)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <div style={{ fontSize: '0.8rem', fontWeight: 700, marginBottom: 6 }}>
+                        {descOpen ? 'Ocultar descripción / letra' : 'Ver descripción / letra'}
+                      </div>
+                      <p
+                        style={{
+                          margin: 0,
+                          fontSize: '0.8rem',
+                          color: 'var(--text-secondary)',
+                          whiteSpace: 'pre-line',
+                          lineHeight: 1.55,
+                          display: descOpen ? 'block' : '-webkit-box',
+                          WebkitLineClamp: descOpen ? 'unset' : 3,
+                          WebkitBoxOrient: 'vertical',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        {videoData.description}
+                      </p>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            {/* Columna Derecha: Siguientes sugeridos */}
+            {relatedVideos.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+                <div style={{ fontSize: '0.84rem', fontWeight: 800, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  A continuación
+                </div>
+                <div className="compact-list">
+                  {relatedVideos
+                    .filter((item) => item.id !== videoData?.id)
+                    .slice(0, 8)
+                    .map((item) => (
+                      <CompactVideoRow
+                        key={item.id}
+                        video={item}
+                        onPlay={onPlayVideo}
+                      />
+                    ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* MINI-REPRODUCTOR FLOTANTE CUANDO ESTÁ MINIMIZADO */}
+      {!expanded && videoData && (
+        <div className="mini-player-wrap">
+          <div className="mini-player-bar">
+            <div
+              onClick={onExpand}
+              style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0, flex: 1, cursor: 'pointer' }}
+            >
+              {videoData.thumbnail && (
+                <img
+                  src={videoData.thumbnail}
+                  alt={videoData.title}
+                  style={{ width: 52, height: 34, borderRadius: 9, objectFit: 'cover', flexShrink: 0 }}
+                />
+              )}
+              <div style={{ minWidth: 0 }}>
+                <div
+                  style={{
+                    fontSize: '0.83rem',
+                    fontWeight: 700,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {videoData.title}
+                </div>
+                <div style={{ fontSize: '0.73rem', color: 'var(--text-secondary)' }}>
+                  {videoData.channel} · {mode === 'audio' ? 'Segundo plano' : 'Video HD'}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+              <button
+                onClick={togglePlayPause}
+                className="dock-plus-btn"
+                style={{ width: 36, height: 36, margin: 0 }}
+                aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
+              >
+                {isPlaying ? <Pause size={16} /> : <Play size={16} />}
+              </button>
+              {hasNext && (
+                <button
+                  onClick={onPlayNext}
+                  className="icon-action-btn"
+                  style={{ width: 32, height: 32 }}
+                  aria-label="Siguiente canción o video"
+                  title="Siguiente"
+                >
+                  <SkipForward size={16} />
+                </button>
+              )}
+              <button
+                onClick={onClosePlayer}
+                className="icon-action-btn"
+                style={{ width: 32, height: 32 }}
+                aria-label="Cerrar reproductor"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

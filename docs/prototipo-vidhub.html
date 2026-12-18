@@ -1,0 +1,1173 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VidHub — Prototipo UX Sofisticado</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .tabular { font-variant-numeric: tabular-nums; }
+    .line-clamp-2 {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+  </style>
+</head>
+<body class="antialiased m-0 p-0 select-none" style="background:#050507; color:#f5f5f7;">
+  <!-- Barra superior discreta del visor -->
+  <div class="border-b border-white/10 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs" style="background:#0e0e13;">
+    <div class="flex items-center gap-2">
+      <span class="px-2.5 py-0.5 rounded-full font-semibold text-white" style="background:#e11d48;">PROTOTIPO v2 · UX COMPLETA</span>
+      <span class="text-[var(--muted-foreground)]">Navega por Inicio, Buscar (Videos/Canales/Playlists), Canales (con subvista) y Biblioteca (Bento + Colecciones).</span>
+    </div>
+    <div class="flex items-center gap-1.5">
+      <button id="vpMob" onclick="setViewport('mobile')" class="px-2.5 py-1 rounded-lg font-medium">Móvil</button>
+      <button id="vpDesk" onclick="setViewport('desktop')" class="px-2.5 py-1 rounded-lg font-medium">Escritorio</button>
+    </div>
+  </div>
+
+  <!-- Marco del dispositivo / aplicación -->
+  <div class="py-5 px-2 sm:px-6 flex justify-center">
+    <div id="appShell" class="w-full max-w-[430px] rounded-[34px] overflow-hidden relative border transition-all duration-300" style="min-height: 800px; box-shadow: 0 28px 70px -20px rgba(0,0,0,0.65);">
+
+      <!-- CABECERA SUPERIOR -->
+      <header id="topBar" class="sticky top-0 z-20 px-6 pt-5 pb-3.5 flex items-center justify-between backdrop-blur-xl border-b">
+        <div>
+          <button onclick="goTab('home')" class="text-left focus:outline-none">
+            <h1 class="text-xl font-extrabold tracking-tight leading-none">VidHub</h1>
+          </button>
+          <button onclick="toggleSettings(true)" class="mt-1.5 flex items-center gap-2 text-xs font-medium opacity-80 hover:opacity-100">
+            <span class="w-2 h-2 rounded-full inline-block" style="background:#10b981; box-shadow: 0 0 0 3px rgba(16,185,129,0.18);"></span>
+            <span id="statusText">Motor local · Activo</span>
+            <span id="timerChip" class="hidden px-2 py-0.5 rounded-full text-xs font-semibold tabular" style="background:rgba(225,29,72,0.15); color:#f43f5e;"></span>
+          </button>
+        </div>
+
+        <div class="flex items-center gap-2.5">
+          <button id="btnTheme" onclick="toggleTheme()" class="w-10 h-10 rounded-full flex items-center justify-center border transition-transform active:scale-95" title="Modo Noche / Día"></button>
+          <button id="btnGear" onclick="toggleSettings(true)" class="w-10 h-10 rounded-full flex items-center justify-center border transition-transform active:scale-95" title="Ajustes del motor">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- CUERPO DE VISTAS -->
+      <main class="px-6 pt-4 pb-32">
+
+        <!-- 1. INICIO -->
+        <section id="view-home" class="space-y-5">
+          <div id="homePills" class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1"></div>
+          <div id="homeGrid" class="grid grid-cols-1 gap-6"></div>
+        </section>
+
+        <!-- 2. BUSCAR (Videos / Canales / Playlists) -->
+        <section id="view-search" class="hidden space-y-5">
+          <h2 class="text-2xl font-extrabold tracking-tight">Buscar</h2>
+
+          <div id="searchBarBox" class="flex items-center gap-3 px-4 py-3.5 rounded-2xl border transition-colors">
+            <svg class="w-4 h-4 opacity-50 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <circle cx="11" cy="11" r="7"></circle>
+              <path d="M20 20l-3.5-3.5"></path>
+            </svg>
+            <input
+              id="searchInput"
+              type="text"
+              placeholder="Buscar videos o pegar enlace de YouTube..."
+              oninput="onSearch(this.value)"
+              class="w-full bg-transparent text-sm focus:outline-none"
+            />
+          </div>
+
+          <!-- Sub-filtros Videos | Canales | Playlists -->
+          <div id="searchSubPills" class="flex items-center gap-2"></div>
+
+          <!-- Lista organizada de resultados -->
+          <div id="searchList" class="space-y-3"></div>
+        </section>
+
+        <!-- 3. CANALES (Lista + Detalle "< Canales" con "Solo nuevos") -->
+        <section id="view-channels" class="hidden">
+          <!-- Subvista A: Lista principal de Canales -->
+          <div id="channelsMaster" class="space-y-4">
+            <div class="flex items-center justify-between">
+              <h2 class="text-2xl font-extrabold tracking-tight">Canales</h2>
+              <button onclick="togglePlusSheet(true)" class="px-4 py-2 rounded-full text-xs font-bold text-white shadow-sm transition-transform active:scale-95" style="background:#e11d48;">
+                + Agregar canal
+              </button>
+            </div>
+            <div id="channelsList" class="divide-y"></div>
+          </div>
+
+          <!-- Subvista B: Detalle de un Canal ("< Canales" + "Solo nuevos") -->
+          <div id="channelsDetail" class="hidden space-y-5">
+            <button onclick="closeChannelDetail()" class="inline-flex items-center gap-1.5 text-xs font-semibold opacity-70 hover:opacity-100">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+              <span>Canales</span>
+            </button>
+
+            <div id="channelDetailHeader" class="flex items-center justify-between gap-3 pb-4 border-b"></div>
+            <div id="channelDetailVideos" class="space-y-3"></div>
+          </div>
+        </section>
+
+        <!-- 4. BIBLIOTECA (Bento 2x2: Favoritos, Descargas offline, Notas, Historial + Colecciones) -->
+        <section id="view-library" class="hidden">
+          <!-- Subvista Principal de Biblioteca -->
+          <div id="libraryMain" class="space-y-7">
+            <h2 class="text-2xl font-extrabold tracking-tight">Biblioteca</h2>
+
+            <!-- Bento Grid 2x2 -->
+            <div id="bentoGrid" class="grid grid-cols-2 gap-3"></div>
+
+            <!-- Sección Colecciones -->
+            <div class="space-y-2">
+              <div class="flex items-center justify-between pb-1">
+                <h3 class="text-base font-bold">Colecciones</h3>
+                <button onclick="openNewCollectionPrompt()" class="text-xs font-bold" style="color:#e11d48;">+ Nueva</button>
+              </div>
+              <div id="collectionsList" class="divide-y"></div>
+            </div>
+          </div>
+
+          <!-- Subvista Detalle de Biblioteca (Favoritos / Offline / Notas / Historial / Colección) -->
+          <div id="librarySub" class="hidden space-y-4">
+            <button onclick="closeLibrarySub()" class="inline-flex items-center gap-1.5 text-xs font-semibold opacity-70 hover:opacity-100">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+              <span>Biblioteca</span>
+            </button>
+            <div class="flex items-center justify-between">
+              <h3 id="librarySubTitle" class="text-xl font-extrabold tracking-tight"></h3>
+              <span id="librarySubCount" class="text-xs opacity-60 tabular"></span>
+            </div>
+            <div id="librarySubContent" class="space-y-3"></div>
+          </div>
+        </section>
+
+        <!-- 5. REPRODUCTOR SOFISTICADO (Video HD / Segundo Plano / PiP / Notas / Offline) -->
+        <section id="view-player" class="hidden space-y-5">
+          <div class="flex items-center justify-between">
+            <button onclick="activatePip()" class="inline-flex items-center gap-1.5 text-xs font-semibold opacity-75 hover:opacity-100">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+              <span>Minimizar</span>
+            </button>
+            <button id="pipBtnTop" onclick="activatePip()" class="px-3 py-1.5 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5">
+              <span>Ventana flotante</span>
+            </button>
+          </div>
+
+          <!-- Selector limpio: Video HD vs Segundo Plano -->
+          <div id="playerModeBar" class="grid grid-cols-2 p-1 rounded-2xl border text-xs font-bold">
+            <button id="tabModeVideo" onclick="setMode('video')" class="py-2.5 rounded-xl transition-all">Video HD · 1080p</button>
+            <button id="tabModeAudio" onclick="setMode('audio')" class="py-2.5 rounded-xl transition-all">Segundo Plano · Audio</button>
+          </div>
+
+          <!-- Escenario visual -->
+          <div id="playerCanvas" class="rounded-2xl overflow-hidden border shadow-lg"></div>
+
+          <!-- Título y Canal -->
+          <div class="space-y-3.5">
+            <h2 id="pTitle" class="text-base font-extrabold leading-snug"></h2>
+
+            <!-- Barra de acciones rápidas perfectamente ordenada -->
+            <div id="playerActionRow" class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1"></div>
+
+            <!-- Tarjeta del Canal con botón Seguir en 1 toque -->
+            <div id="pChannelBox" class="flex items-center justify-between gap-3 p-3.5 rounded-2xl border">
+              <div onclick="openChannelFromPlayer()" class="flex items-center gap-3 min-w-0 cursor-pointer">
+                <div id="pAvatar" class="w-10 h-10 rounded-full flex items-center justify-center text-white font-bold text-sm shrink-0"></div>
+                <div class="min-w-0">
+                  <div id="pChannelName" class="text-sm font-bold truncate"></div>
+                  <div id="pChannelSub" class="text-xs opacity-60 truncate"></div>
+                </div>
+              </div>
+              <button id="pFollowBtn" onclick="toggleFollowFromPlayer()" class="px-4 py-2 rounded-full text-xs font-bold shrink-0 transition-colors"></button>
+            </div>
+
+            <!-- Caja para agregar Nota con marca de tiempo -->
+            <div id="noteCreatorBox" class="hidden p-3.5 rounded-2xl border space-y-2.5">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-bold">Nueva nota en <span class="tabular" style="color:#e11d48;">04:18</span></span>
+                <button onclick="toggleNoteCreator(false)" class="opacity-60">Cancelar</button>
+              </div>
+              <input id="noteInput" type="text" placeholder="Escribe tu apunte de este momento..." class="w-full bg-transparent border rounded-xl px-3 py-2 text-xs focus:outline-none" />
+              <button onclick="saveNote()" class="w-full py-2 rounded-xl text-xs font-bold text-white" style="background:#e11d48;">Guardar en Biblioteca → Notas</button>
+            </div>
+          </div>
+        </section>
+
+      </main>
+
+      <!-- VENTANA FLOTANTE PiP -->
+      <div id="pipFloat" class="hidden absolute right-4 bottom-24 z-30 w-56 rounded-2xl overflow-hidden shadow-2xl border border-white/15 text-white" style="background:#121218;">
+        <div id="pipStage" class="aspect-video p-3 flex flex-col justify-between">
+          <div class="flex items-center justify-between">
+            <span class="text-xs px-2 py-0.5 rounded-full font-semibold" style="background:rgba(0,0,0,0.55);">Flotante</span>
+            <div class="flex items-center gap-1">
+              <button onclick="restoreFromPip()" class="w-6 h-6 rounded-full flex items-center justify-center text-xs" style="background:rgba(0,0,0,0.6);">⤢</button>
+              <button onclick="closePip()" class="w-6 h-6 rounded-full flex items-center justify-center text-xs" style="background:rgba(0,0,0,0.6);">✕</button>
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span id="pipCaption" class="text-xs font-bold truncate"></span>
+            <button onclick="togglePlay(event)" id="pipPlay" class="w-7 h-7 rounded-full shrink-0 flex items-center justify-center text-white text-xs" style="background:#e11d48;"></button>
+          </div>
+        </div>
+        <div class="h-1 bg-white/15"><div class="h-full" style="width:45%; background:#e11d48;"></div></div>
+      </div>
+
+      <!-- BARRA INFERIOR FLOTANTE (5 ICONOS REFINADOS) -->
+      <nav id="bottomNav" class="absolute bottom-3.5 inset-x-4 z-20 rounded-[28px] border px-3 py-2 flex items-center justify-between backdrop-blur-2xl" style="box-shadow: 0 18px 40px -12px rgba(0,0,0,0.6);">
+        <button id="nav-home" onclick="goTab('home')" class="flex flex-col items-center gap-1 px-3 py-1.5 rounded-2xl text-xs font-semibold transition-all">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5V21a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-10.5z"/></svg>
+          <span>Inicio</span>
+        </button>
+        <button id="nav-search" onclick="goTab('search')" class="flex flex-col items-center gap-1 px-3 py-1.5 rounded-2xl text-xs font-semibold transition-all">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <span>Buscar</span>
+        </button>
+        <button onclick="togglePlusSheet(true)" class="w-12 h-12 rounded-full flex items-center justify-center text-white transition-transform active:scale-90" style="background:#e11d48; box-shadow: 0 8px 20px -4px rgba(225,29,72,0.55);">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <button id="nav-channels" onclick="goTab('channels')" class="flex flex-col items-center gap-1 px-3 py-1.5 rounded-2xl text-xs font-semibold transition-all">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><polyline points="17 2 12 7 7 2"/></svg>
+          <span>Canales</span>
+        </button>
+        <button id="nav-library" onclick="goTab('library')" class="flex flex-col items-center gap-1 px-3 py-1.5 rounded-2xl text-xs font-semibold transition-all">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><line x1="9" y1="18" x2="15" y2="18"/></svg>
+          <span>Biblioteca</span>
+        </button>
+      </nav>
+
+      <!-- SHEET: AJUSTES DEL MOTOR -->
+      <div id="settingsMask" onclick="toggleSettings(false)" class="hidden absolute inset-0 z-40" style="background:rgba(0,0,0,0.62); backdrop-filter:blur(3px);"></div>
+      <div id="settingsPanel" class="hidden absolute bottom-0 inset-x-0 z-50 rounded-t-[30px] border-t p-6 space-y-5 shadow-2xl">
+        <div class="w-10 h-1 rounded-full mx-auto opacity-25" style="background:currentColor;"></div>
+        <div class="flex items-center justify-between">
+          <h3 class="text-lg font-extrabold">Ajustes del motor</h3>
+          <span id="connectedBadge" class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold border">
+            <span class="w-2 h-2 rounded-full" style="background:#10b981;"></span>Conectado
+          </span>
+        </div>
+
+        <div id="engineBox" class="rounded-2xl border p-4 space-y-3.5">
+          <div class="flex items-center justify-between text-xs">
+            <span class="opacity-65">Motor local</span>
+            <strong id="engineVer" class="text-sm font-extrabold tabular">yt-dlp 2026.12.14</strong>
+          </div>
+          <div class="space-y-1.5">
+            <label class="text-xs opacity-65 block">URL del servidor (Wi-Fi / Tailscale)</label>
+            <input id="serverInput" type="text" value="http://100.84.12.5:3001" onchange="notify('Servidor actualizado: ' + this.value)" class="w-full rounded-xl border px-3.5 py-2.5 text-sm font-bold focus:outline-none" />
+          </div>
+          <button id="btnUpdateYtdlp" onclick="updateEngineSim()" class="w-full py-3 rounded-xl text-sm font-bold text-white transition-opacity hover:opacity-95" style="background:#e11d48;">
+            Actualizar motor (yt-dlp)
+          </button>
+        </div>
+
+        <div id="spRow" class="flex items-center justify-between pb-4 border-b">
+          <div>
+            <div class="text-sm font-bold">SponsorBlock automático</div>
+            <div class="text-xs opacity-60">Salta patrocinios e intros largas</div>
+          </div>
+          <button id="spSwitch" onclick="toggleSp()" class="w-12 h-7 rounded-full p-1 transition-colors flex items-center">
+            <span id="spThumb" class="w-5 h-5 rounded-full bg-white shadow transform transition-transform"></span>
+          </button>
+        </div>
+
+        <div class="space-y-2.5">
+          <div class="text-sm font-bold">Temporizador de apagado</div>
+          <div id="sleepGrid" class="grid grid-cols-4 gap-2"></div>
+        </div>
+      </div>
+
+      <!-- SHEET: GUARDAR EN COLECCIÓN -->
+      <div id="colMask" onclick="closeColModal()" class="hidden absolute inset-0 z-40" style="background:rgba(0,0,0,0.62); backdrop-filter:blur(3px);"></div>
+      <div id="colPanel" class="hidden absolute bottom-0 inset-x-0 z-50 rounded-t-[30px] border-t p-6 space-y-4 shadow-2xl">
+        <div class="w-10 h-1 rounded-full mx-auto opacity-25" style="background:currentColor;"></div>
+        <div class="flex items-center justify-between">
+          <h3 class="text-base font-extrabold">Guardar en Colección</h3>
+          <button onclick="closeColModal()" class="text-xs opacity-65">Listo</button>
+        </div>
+        <div id="colModalVideoTitle" class="text-xs opacity-65 truncate"></div>
+        <div id="colPickerList" class="space-y-2"></div>
+      </div>
+
+      <!-- SHEET: BOTÓN CENTRAL (+) -->
+      <div id="plusMask" onclick="togglePlusSheet(false)" class="hidden absolute inset-0 z-40" style="background:rgba(0,0,0,0.62); backdrop-filter:blur(3px);"></div>
+      <div id="plusPanel" class="hidden absolute bottom-0 inset-x-0 z-50 rounded-t-[30px] border-t p-6 space-y-4 shadow-2xl">
+        <div class="w-10 h-1 rounded-full mx-auto opacity-25" style="background:currentColor;"></div>
+        <div class="flex items-center justify-between">
+          <h3 class="text-base font-extrabold">Agregar a VidHub</h3>
+          <button onclick="togglePlusSheet(false)" class="text-xs opacity-65">Cerrar</button>
+        </div>
+        <p class="text-xs opacity-65 leading-relaxed">Pega un enlace de YouTube para reproducir sin anuncios o escribe el nombre/@handle de un canal o cantante.</p>
+        <input id="plusInput" type="text" placeholder="https://youtu.be/... o @canal o Karol G" class="w-full rounded-xl border px-3.5 py-3 text-sm focus:outline-none" />
+        <button onclick="submitPlus()" class="w-full py-3 rounded-xl text-sm font-bold text-white" style="background:#e11d48;">Continuar</button>
+      </div>
+
+      <!-- TOAST -->
+      <div id="toast" class="hidden absolute top-20 inset-x-8 z-50 px-4 py-2.5 rounded-full text-xs font-bold text-center shadow-xl"></div>
+    </div>
+  </div>
+
+  <script>
+    const VIDEOS = [
+      {
+        id: 'v1',
+        title: 'Angular 19 + Signals en producción: arquitectura limpia paso a paso',
+        channel: 'Midudev',
+        handle: '@midudev',
+        time: 'Hace 2 h',
+        duration: '27:20',
+        watched: 38,
+        cat: 'Cursos',
+        isNew: true,
+        gradient: 'linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #334155 100%)',
+        badge: 'TS / Signals'
+      },
+      {
+        id: 'v2',
+        title: 'Agentes de IA en 2026: cómo automatizar flujos reales sin fricción',
+        channel: 'Dot CSV',
+        handle: '@dotcsv',
+        time: 'Hace 5 h',
+        duration: '21:25',
+        watched: 0,
+        cat: 'IA & Dev',
+        isNew: true,
+        gradient: 'linear-gradient(135deg, #1e1b4b 0%, #312e81 55%, #4338ca 100%)',
+        badge: 'AI Agents'
+      },
+      {
+        id: 'v3',
+        title: 'Tailscale + Termux: tu servidor propio en un Android 24/7',
+        channel: 'Linux & Redes',
+        handle: '@linuxredes',
+        time: 'Hace 1 d',
+        duration: '14:20',
+        watched: 0,
+        cat: 'IA & Dev',
+        isNew: true,
+        gradient: 'linear-gradient(135deg, #064e3b 0%, #0f766e 60%, #14b8a6 100%)',
+        badge: 'Self-Host'
+      },
+      {
+        id: 'v4',
+        title: 'Media Session API: controles en pantalla de bloqueo para PWA modernas',
+        channel: 'Midudev',
+        handle: '@midudev',
+        time: 'Hace 3 d',
+        duration: '11:45',
+        watched: 100,
+        cat: 'Cursos',
+        isNew: false,
+        gradient: 'linear-gradient(135deg, #172554 0%, #1d4ed8 60%, #38bdf8 100%)',
+        badge: 'Web API'
+      },
+      {
+        id: 'v5',
+        title: 'Ana Gabriel - Quién Como Tú (Sesión Acústica Sin Anuncios)',
+        channel: 'Ana Gabriel',
+        handle: '@AnaGabrielVEVO',
+        time: 'Hace 4 d',
+        duration: '03:32',
+        watched: 65,
+        cat: 'Música',
+        isNew: false,
+        gradient: 'linear-gradient(135deg, #4c0519 0%, #9f1239 58%, #e11d48 100%)',
+        badge: 'Hi-Fi Audio'
+      },
+      {
+        id: 'v6',
+        title: 'Deep Focus Night Session — Ambient Lo-Fi Beats para programar',
+        channel: 'Sonido Nocturno',
+        handle: '@sonidonocturno',
+        time: 'Hace 6 d',
+        duration: '48:10',
+        watched: 0,
+        cat: 'Música',
+        isNew: true,
+        gradient: 'linear-gradient(135deg, #18181b 0%, #27272a 50%, #52525b 100%)',
+        badge: 'Lo-Fi 48m'
+      }
+    ];
+
+    const PLAYLISTS = [
+      { id: 'pl1', title: 'Ruta Arquitectura Frontend Moderna 2026', author: 'Midudev', count: '12 videos', gradient: 'linear-gradient(135deg,#0f172a,#0284c7)' },
+      { id: 'pl2', title: 'Grandes Clásicos Latinos en Alta Fidelidad (Solo Audio)', author: 'Colección Musical', count: '25 canciones', gradient: 'linear-gradient(135deg,#4c0519,#e11d48)' }
+    ];
+
+    let state = {
+      dark: true,
+      viewport: 'mobile',
+      tab: 'home',
+      homeFilter: 'Todo',
+      searchQ: '',
+      searchSub: 'Videos', // 'Videos' | 'Canales' | 'Playlists'
+      selectedChannel: null, // null = lista principal, string = handle detalle
+      channelOnlyNew: false,
+      librarySub: null, // null | 'fav' | 'offline' | 'notes' | 'history' | 'col:<id>'
+      current: VIDEOS[0],
+      mode: 'video',
+      playing: true,
+      pip: false,
+      sponsorBlock: true,
+      sleep: 'Off',
+      colPickerVideoId: null,
+      favorites: ['v1', 'v5'],
+      offlineIds: ['v3', 'v5', 'v6'],
+      historyIds: ['v1', 'v4', 'v5'],
+      notes: [
+        { id: 'n1', videoId: 'v1', videoTitle: 'Angular 19 + Signals en producción', time: '04:18', text: 'Usar computed() para derivar estado sin suscripciones manuales.' },
+        { id: 'n2', videoId: 'v3', videoTitle: 'Tailscale + Termux 24/7', time: '08:42', text: 'Activar termux-wake-lock y batería Sin Restricciones en Android.' },
+        { id: 'n3', videoId: 'v2', videoTitle: 'Agentes de IA en 2026', time: '12:05', text: 'Separar herramientas de lectura de las de escritura.' },
+        { id: 'n4', videoId: 'v4', videoTitle: 'Media Session API', time: '05:11', text: 'Usar etiqueta <audio> pura para que suene con pantalla bloqueada.' }
+      ],
+      channels: [
+        { name: 'Midudev', handle: '@midudev', subs: '485K', newCount: 3, color: '#0284c7' },
+        { name: 'Dot CSV', handle: '@dotcsv', subs: '890K', newCount: 2, color: '#4f46e5' },
+        { name: 'Ana Gabriel', handle: '@AnaGabrielVEVO', subs: '6.4M', newCount: 1, color: '#e11d48' },
+        { name: 'Sonido Nocturno', handle: '@sonidonocturno', subs: '310K', newCount: 0, color: '#52525b' }
+      ],
+      collections: [
+        { id: 'c1', name: 'Cursos & Tutoriales', items: ['v1', 'v4'] },
+        { id: 'c2', name: 'Desarrollo & IA', items: ['v2', 'v3'] },
+        { id: 'c3', name: 'Música & Lo-Fi', items: ['v5', 'v6'] }
+      ]
+    };
+
+    function notify(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.style.background = state.dark ? '#f5f5f7' : '#0f172a';
+      t.style.color = state.dark ? '#09090c' : '#ffffff';
+      t.classList.remove('hidden');
+      clearTimeout(window.__tm);
+      window.__tm = setTimeout(() => t.classList.add('hidden'), 2200);
+    }
+
+    function setViewport(vp) {
+      state.viewport = vp;
+      const sh = document.getElementById('appShell');
+      sh.style.maxWidth = vp === 'mobile' ? '430px' : '1020px';
+      document.getElementById('homeGrid').className = vp === 'mobile' ? 'grid grid-cols-1 gap-6' : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6';
+      document.getElementById('bentoGrid').className = vp === 'mobile' ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-4 gap-3.5';
+      render();
+    }
+
+    function toggleTheme() {
+      state.dark = !state.dark;
+      notify(state.dark ? 'Modo Noche activado' : 'Modo Día activado');
+      render();
+    }
+
+    function goTab(tab) {
+      state.tab = tab;
+      if (tab === 'channels') state.selectedChannel = null;
+      if (tab === 'library') state.librarySub = null;
+      render();
+    }
+
+    function openPlayer(id) {
+      const v = VIDEOS.find((x) => x.id === id) || VIDEOS[0];
+      state.current = v;
+      state.playing = true;
+      state.pip = false;
+      if (!state.historyIds.includes(v.id)) state.historyIds.unshift(v.id);
+      state.tab = 'player';
+      render();
+    }
+
+    function setMode(m) {
+      state.mode = m;
+      notify(m === 'audio' ? 'Modo Segundo Plano activo (pantalla bloqueada)' : 'Modo Video HD 1080p activo');
+      render();
+    }
+
+    function activatePip() {
+      state.pip = true;
+      state.tab = 'home';
+      notify('Ventana flotante activa');
+      render();
+    }
+
+    function restoreFromPip() {
+      state.pip = false;
+      state.tab = 'player';
+      render();
+    }
+
+    function closePip() {
+      state.pip = false;
+      render();
+    }
+
+    function togglePlay(e) {
+      if (e) e.stopPropagation();
+      state.playing = !state.playing;
+      render();
+    }
+
+    function toggleFav(id, e) {
+      if (e) e.stopPropagation();
+      if (state.favorites.includes(id)) {
+        state.favorites = state.favorites.filter((x) => x !== id);
+        notify('Eliminado de Favoritos');
+      } else {
+        state.favorites.unshift(id);
+        notify('Guardado en Favoritos');
+      }
+      render();
+    }
+
+    function toggleOffline(id) {
+      if (state.offlineIds.includes(id)) {
+        state.offlineIds = state.offlineIds.filter((x) => x !== id);
+        notify('Descarga offline eliminada');
+      } else {
+        state.offlineIds.unshift(id);
+        notify('Descargado para escuchar sin internet');
+      }
+      render();
+    }
+
+    function openColModal(id, e) {
+      if (e) e.stopPropagation();
+      state.colPickerVideoId = id;
+      document.getElementById('colMask').classList.remove('hidden');
+      document.getElementById('colPanel').classList.remove('hidden');
+      render();
+    }
+
+    function closeColModal() {
+      state.colPickerVideoId = null;
+      document.getElementById('colMask').classList.add('hidden');
+      document.getElementById('colPanel').classList.add('hidden');
+    }
+
+    function toggleVideoInCol(colId) {
+      const vid = state.colPickerVideoId;
+      if (!vid) return;
+      const col = state.collections.find((c) => c.id === colId);
+      if (!col) return;
+      if (col.items.includes(vid)) {
+        col.items = col.items.filter((x) => x !== vid);
+        notify(`Quitado de ${col.name}`);
+      } else {
+        col.items.push(vid);
+        notify(`Guardado en ${col.name}`);
+      }
+      render();
+    }
+
+    function openNewCollectionPrompt() {
+      const name = 'Mi Lista Personal #' + (state.collections.length + 1);
+      state.collections.push({ id: 'c' + Date.now(), name, items: [VIDEOS[0].id] });
+      notify(`Colección "${name}" creada`);
+      render();
+    }
+
+    function onSearch(val) {
+      state.searchQ = val;
+      render();
+    }
+
+    function openChannelDetail(handle) {
+      state.selectedChannel = handle;
+      state.channelOnlyNew = false;
+      state.tab = 'channels';
+      render();
+    }
+
+    function closeChannelDetail() {
+      state.selectedChannel = null;
+      render();
+    }
+
+    function openChannelFromPlayer() {
+      openChannelDetail(state.current.handle);
+    }
+
+    function isFollowing(handle) {
+      return state.channels.some((c) => c.handle.toLowerCase() === handle.toLowerCase());
+    }
+
+    function toggleFollowChannel(name, handle, e) {
+      if (e) e.stopPropagation();
+      if (isFollowing(handle)) {
+        state.channels = state.channels.filter((c) => c.handle.toLowerCase() !== handle.toLowerCase());
+        notify(`Dejaste de seguir a ${name}`);
+      } else {
+        state.channels.unshift({ name, handle, subs: 'Nuevo', newCount: 1, color: '#e11d48' });
+        notify(`Siguiendo a ${name}`);
+      }
+      render();
+    }
+
+    function toggleFollowFromPlayer() {
+      toggleFollowChannel(state.current.channel, state.current.handle);
+    }
+
+    function openLibrarySub(key) {
+      state.librarySub = key;
+      render();
+    }
+
+    function closeLibrarySub() {
+      state.librarySub = null;
+      render();
+    }
+
+    function toggleNoteCreator(show) {
+      document.getElementById('noteCreatorBox').classList.toggle('hidden', !show);
+    }
+
+    function saveNote() {
+      const inp = document.getElementById('noteInput');
+      const txt = (inp.value || '').trim();
+      if (!txt) return;
+      state.notes.unshift({
+        id: 'n' + Date.now(),
+        videoId: state.current.id,
+        videoTitle: state.current.title,
+        time: '04:18',
+        text: txt
+      });
+      inp.value = '';
+      toggleNoteCreator(false);
+      notify('Nota guardada en Biblioteca');
+      render();
+    }
+
+    function toggleSettings(open) {
+      document.getElementById('settingsMask').classList.toggle('hidden', !open);
+      document.getElementById('settingsPanel').classList.toggle('hidden', !open);
+    }
+
+    function togglePlusSheet(open) {
+      document.getElementById('plusMask').classList.toggle('hidden', !open);
+      document.getElementById('plusPanel').classList.toggle('hidden', !open);
+    }
+
+    function submitPlus() {
+      const inp = document.getElementById('plusInput');
+      const val = (inp.value || '').trim();
+      if (!val) return;
+      inp.value = '';
+      togglePlusSheet(false);
+      if (val.includes('http') || val.includes('youtu')) {
+        openPlayer('v1');
+        notify('Abriendo enlace sin anuncios');
+      } else {
+        const handle = val.startsWith('@') ? val : '@' + val.toLowerCase().replace(/\s+/g, '');
+        if (!isFollowing(handle)) {
+          state.channels.unshift({ name: val.replace(/^@/, ''), handle, subs: 'Canal guardado', newCount: 2, color: '#e11d48' });
+        }
+        state.tab = 'channels';
+        state.selectedChannel = null;
+        notify(`Canal ${val} agregado a tu lista`);
+        render();
+      }
+    }
+
+    function updateEngineSim() {
+      const b = document.getElementById('btnUpdateYtdlp');
+      b.textContent = 'Actualizando yt-dlp...';
+      setTimeout(() => {
+        b.textContent = 'Actualizar motor (yt-dlp)';
+        document.getElementById('engineVer').textContent = 'yt-dlp 2026.12.17';
+        notify('Motor actualizado a 2026.12.17');
+      }, 750);
+    }
+
+    function toggleSp() {
+      state.sponsorBlock = !state.sponsorBlock;
+      notify(state.sponsorBlock ? 'SponsorBlock activado' : 'SponsorBlock desactivado');
+      render();
+    }
+
+    function selectSleep(val) {
+      state.sleep = val;
+      notify(val === 'Off' ? 'Temporizador desactivado' : `Apagado programado en ${val}`);
+      render();
+    }
+
+    function renderThumbGraphic(v, small = false) {
+      return `
+        <div class="w-full h-full flex flex-col justify-between ${small ? 'p-2' : 'p-4'} text-white relative" style="background:${v.gradient};">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold px-2 py-0.5 rounded-md" style="background:rgba(0,0,0,0.38); ${small ? 'display:none;' : ''}">${v.badge}</span>
+          </div>
+          ${!small ? `<span class="self-end px-2 py-0.5 rounded-md text-xs font-bold tabular" style="background:rgba(9,9,12,0.82);">${v.duration}</span>` : ''}
+          ${v.watched > 0 ? `<div class="absolute bottom-0 inset-x-0 h-1 bg-white/20"><div class="h-full" style="width:${v.watched}%; background:#e11d48;"></div></div>` : ''}
+        </div>
+      `;
+    }
+
+    function renderHomeCard(v, subColor, borderCol) {
+      const fav = state.favorites.includes(v.id);
+      const inCol = state.collections.some((c) => c.items.includes(v.id));
+      return `
+        <article onclick="openPlayer('${v.id}')" class="cursor-pointer group space-y-3">
+          <div class="w-full aspect-video rounded-2xl overflow-hidden border transition-transform duration-200 group-hover:scale-[1.01]" style="border-color:${borderCol};">
+            ${renderThumbGraphic(v, false)}
+          </div>
+          <div class="flex items-start justify-between gap-3 px-0.5">
+            <div class="min-w-0 flex-1">
+              <h3 class="text-sm font-bold leading-snug line-clamp-2">${v.title}</h3>
+              <div class="text-xs mt-1 flex items-center gap-1.5" style="color:${subColor};">
+                <span onclick="event.stopPropagation(); openChannelDetail('${v.handle}');" class="hover:underline font-medium">${v.channel}</span>
+                <span>·</span>
+                <span>${v.time}</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button onclick="toggleFav('${v.id}', event)" class="w-8 h-8 rounded-full flex items-center justify-center" title="Favorito">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="${fav ? '#e11d48' : 'none'}" stroke="${fav ? '#e11d48' : subColor}" stroke-width="2">
+                  <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+                </svg>
+              </button>
+              <button onclick="openColModal('${v.id}', event)" class="w-8 h-8 rounded-full flex items-center justify-center" title="Guardar en colección">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="${inCol ? '#10b981' : subColor}" stroke-width="2">
+                  <line x1="3" y1="6" x2="15" y2="6"/><line x1="3" y1="12" x2="15" y2="12"/><line x1="3" y1="18" x2="11" y2="18"/>
+                  <line x1="18" y1="13" x2="18" y2="19"/><line x1="15" y1="16" x2="21" y2="16"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </article>
+      `;
+    }
+
+    function renderCompactRow(v, bgCard, borderCol, subColor, showPlusCircle = true) {
+      return `
+        <div onclick="openPlayer('${v.id}')" class="cursor-pointer flex items-center gap-3.5 p-3 rounded-2xl border transition-colors" style="background:${bgCard}; border-color:${borderCol};">
+          <div class="w-28 aspect-video rounded-xl overflow-hidden shrink-0 border" style="border-color:${borderCol};">
+            ${renderThumbGraphic(v, true)}
+          </div>
+          <div class="min-w-0 flex-1">
+            <h4 class="text-xs sm:text-sm font-bold leading-snug line-clamp-2">${v.title}</h4>
+            <div class="text-xs mt-1 tabular truncate" style="color:${subColor};">${v.channel} · ${v.duration}</div>
+          </div>
+          ${showPlusCircle ? `
+            <button onclick="openColModal('${v.id}', event)" class="w-9 h-9 rounded-full border flex items-center justify-center shrink-0 transition-transform active:scale-90" style="border-color:${borderCol};" title="Guardar en colección">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    function render() {
+      const d = state.dark;
+      const bgBase = d ? '#09090c' : '#f6f7f9';
+      const bgCard = d ? '#121217' : '#ffffff';
+      const bgElev = d ? '#1a1a22' : '#eef1f6';
+      const fg = d ? '#f5f5f7' : '#0f172a';
+      const sub = d ? '#9ca3af' : '#64748b';
+      const bdr = d ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.09)';
+
+      // Visor buttons
+      document.getElementById('vpMob').className = 'px-2.5 py-1 rounded-lg font-medium ' + (state.viewport === 'mobile' ? 'bg-[var(--foreground)] text-[var(--background)]' : 'bg-[var(--card)] border border-[var(--border)]');
+      document.getElementById('vpDesk').className = 'px-2.5 py-1 rounded-lg font-medium ' + (state.viewport === 'desktop' ? 'bg-[var(--foreground)] text-[var(--background)]' : 'bg-[var(--card)] border border-[var(--border)]');
+
+      const shell = document.getElementById('appShell');
+      shell.style.background = bgBase;
+      shell.style.color = fg;
+      shell.style.borderColor = bdr;
+
+      const topBar = document.getElementById('topBar');
+      topBar.style.background = d ? 'rgba(9,9,12,0.86)' : 'rgba(246,247,249,0.88)';
+      topBar.style.borderColor = bdr;
+
+      const timerChip = document.getElementById('timerChip');
+      if (state.sleep !== 'Off') {
+        timerChip.textContent = state.sleep;
+        timerChip.classList.remove('hidden');
+      } else {
+        timerChip.classList.add('hidden');
+      }
+
+      const btnTheme = document.getElementById('btnTheme');
+      btnTheme.style.background = bgCard;
+      btnTheme.style.borderColor = bdr;
+      btnTheme.innerHTML = d
+        ? '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>'
+        : '<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
+      const btnGear = document.getElementById('btnGear');
+      btnGear.style.background = bgCard;
+      btnGear.style.borderColor = bdr;
+
+      // Vistas activas
+      ['home', 'search', 'channels', 'library', 'player'].forEach((v) => {
+        document.getElementById('view-' + v).classList.toggle('hidden', state.tab !== v);
+      });
+
+      // 1. INICIO
+      const homeFilters = ['Todo', 'Sin ver', 'Cursos', 'IA & Dev', 'Música'];
+      document.getElementById('homePills').innerHTML = homeFilters.map((f) => {
+        const act = state.homeFilter === f;
+        const st = act
+          ? `background:${d ? '#ffffff' : '#0f172a'}; color:${d ? '#09090c' : '#ffffff'}; border-color:transparent;`
+          : `background:${bgCard}; color:${sub}; border-color:${bdr};`;
+        return `<button onclick="state.homeFilter='${f}'; render();" class="px-4 py-2 rounded-full text-xs font-bold border whitespace-nowrap transition-all" style="${st}">${f}</button>`;
+      }).join('');
+
+      const homeItems = VIDEOS.filter((v) => {
+        if (state.homeFilter === 'Todo') return true;
+        if (state.homeFilter === 'Sin ver') return v.watched === 0;
+        return v.cat === state.homeFilter;
+      });
+      document.getElementById('homeGrid').innerHTML = homeItems.map((v) => renderHomeCard(v, sub, bdr)).join('');
+
+      // 2. BUSCAR (Videos / Canales / Playlists)
+      const sBox = document.getElementById('searchBarBox');
+      sBox.style.background = bgCard;
+      sBox.style.borderColor = bdr;
+
+      document.getElementById('searchSubPills').innerHTML = ['Videos', 'Canales', 'Playlists'].map((sp) => {
+        const act = state.searchSub === sp;
+        const st = act
+          ? `background:${d ? '#ffffff' : '#0f172a'}; color:${d ? '#09090c' : '#ffffff'}; border-color:transparent;`
+          : `background:${bgCard}; color:${sub}; border-color:${bdr};`;
+        return `<button onclick="state.searchSub='${sp}'; render();" class="px-4 py-2 rounded-full text-xs font-bold border transition-all" style="${st}">${sp}</button>`;
+      }).join('');
+
+      const q = state.searchQ.trim().toLowerCase();
+      const sList = document.getElementById('searchList');
+      if (state.searchSub === 'Videos') {
+        const matches = VIDEOS.filter((v) => !q || v.title.toLowerCase().includes(q) || v.channel.toLowerCase().includes(q));
+        sList.innerHTML = matches.map((v) => renderCompactRow(v, bgCard, bdr, sub, true)).join('');
+      } else if (state.searchSub === 'Canales') {
+        const allCreators = [
+          ...state.channels,
+          { name: 'KAROL G', handle: 'UCZuPJZ2kGFdlbQu1qotZaHw', subs: '38.2M', newCount: 2, color: '#0d9488' },
+          { name: 'Linux & Redes', handle: '@linuxredes', subs: '142K', newCount: 1, color: '#059669' }
+        ].filter((c, idx, arr) => arr.findIndex((x) => x.handle === c.handle) === idx)
+         .filter((c) => !q || c.name.toLowerCase().includes(q) || c.handle.toLowerCase().includes(q));
+
+        sList.innerHTML = allCreators.map((c) => {
+          const fol = isFollowing(c.handle);
+          return `
+            <div onclick="openChannelDetail('${c.handle}')" class="cursor-pointer flex items-center justify-between gap-3 p-3.5 rounded-2xl border" style="background:${bgCard}; border-color:${bdr};">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-11 h-11 rounded-full flex items-center justify-center text-white font-bold text-sm shrink-0" style="background:${c.color};">${c.name.charAt(0)}</div>
+                <div class="min-w-0">
+                  <div class="text-sm font-bold truncate">${c.name}</div>
+                  <div class="text-xs truncate" style="color:${sub};">${c.handle} · ${c.subs}</div>
+                </div>
+              </div>
+              <button onclick="toggleFollowChannel('${c.name}', '${c.handle}', event)" class="px-3.5 py-1.5 rounded-full text-xs font-bold shrink-0" style="${fol ? `background:${bgElev}; color:${fg};` : 'background:#e11d48; color:#fff;'}">
+                ${fol ? 'Siguiendo' : '+ Seguir'}
+              </button>
+            </div>`;
+        }).join('');
+      } else {
+        sList.innerHTML = PLAYLISTS.map((pl) => `
+          <div onclick="openPlayer('v1')" class="cursor-pointer flex items-center gap-3.5 p-3 rounded-2xl border" style="background:${bgCard}; border-color:${bdr};">
+            <div class="w-28 aspect-video rounded-xl flex items-center justify-center text-white text-xs font-bold shrink-0" style="background:${pl.gradient};">${pl.count}</div>
+            <div class="min-w-0 flex-1">
+              <h4 class="text-sm font-bold line-clamp-2">${pl.title}</h4>
+              <div class="text-xs mt-1" style="color:${sub};">${pl.author} · Playlist</div>
+            </div>
+          </div>
+        `).join('');
+      }
+
+      // 3. CANALES (Master vs Detalle)
+      const masterEl = document.getElementById('channelsMaster');
+      const detailEl = document.getElementById('channelsDetail');
+      if (!state.selectedChannel) {
+        masterEl.classList.remove('hidden');
+        detailEl.classList.add('hidden');
+        const chListEl = document.getElementById('channelsList');
+        chListEl.style.borderColor = bdr;
+        chListEl.innerHTML = state.channels.map((c) => `
+          <div onclick="openChannelDetail('${c.handle}')" class="cursor-pointer py-4 flex items-center justify-between gap-3" style="border-color:${bdr};">
+            <div class="flex items-center gap-3.5 min-w-0">
+              <div class="w-12 h-12 rounded-full flex items-center justify-center text-white font-extrabold text-sm shrink-0 shadow-sm" style="background:${c.color};">
+                ${c.name.slice(0, 2).toUpperCase()}
+              </div>
+              <div class="min-w-0">
+                <div class="text-sm font-bold truncate">${c.name}</div>
+                <div class="text-xs mt-0.5 truncate" style="color:${sub};">${c.handle} · ${c.subs}</div>
+              </div>
+            </div>
+            <div class="flex items-center gap-2.5 shrink-0">
+              ${c.newCount > 0 ? `<span class="px-2.5 py-1 rounded-full text-xs font-bold tabular" style="background:rgba(225,29,72,0.15); color:#f43f5e;">${c.newCount} nuevos</span>` : ''}
+              <svg class="w-4 h-4 opacity-45" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+        `).join('');
+      } else {
+        masterEl.classList.add('hidden');
+        detailEl.classList.remove('hidden');
+        const chObj = state.channels.find((c) => c.handle === state.selectedChannel) || {
+          name: state.selectedChannel,
+          handle: state.selectedChannel,
+          subs: 'Canal de YouTube',
+          color: '#e11d48'
+        };
+        const hdr = document.getElementById('channelDetailHeader');
+        hdr.style.borderColor = bdr;
+        const onlyNewSt = state.channelOnlyNew
+          ? `background:${d ? '#ffffff' : '#0f172a'}; color:${d ? '#09090c' : '#ffffff'}; border-color:transparent;`
+          : `background:${bgCard}; color:${fg}; border-color:${bdr};`;
+
+        hdr.innerHTML = `
+          <div class="flex items-center gap-3.5 min-w-0">
+            <div class="w-14 h-14 rounded-full flex items-center justify-center text-white font-extrabold text-base shrink-0" style="background:${chObj.color};">
+              ${chObj.name.slice(0, 2).toUpperCase()}
+            </div>
+            <div class="min-w-0">
+              <div class="text-lg font-extrabold truncate">${chObj.name}</div>
+              <div class="text-xs truncate" style="color:${sub};">${chObj.handle} · ${chObj.subs}</div>
+            </div>
+          </div>
+          <button onclick="state.channelOnlyNew=!state.channelOnlyNew; render();" class="px-3.5 py-2 rounded-full text-xs font-bold border shrink-0 transition-colors" style="${onlyNewSt}">
+            Solo nuevos
+          </button>
+        `;
+
+        let chVids = VIDEOS.filter((v) => v.handle.toLowerCase() === chObj.handle.toLowerCase());
+        if (chVids.length === 0) chVids = VIDEOS.slice(0, 3);
+        if (state.channelOnlyNew) chVids = chVids.filter((v) => v.watched === 0);
+
+        document.getElementById('channelDetailVideos').innerHTML = chVids.length
+          ? chVids.map((v) => renderCompactRow(v, bgCard, bdr, sub, false)).join('')
+          : `<div class="p-6 rounded-2xl border text-center text-xs" style="border-color:${bdr}; color:${sub};">Estás al día con este canal.</div>`;
+      }
+
+      // 4. BIBLIOTECA (Bento 2x2 + Colecciones)
+      const libMain = document.getElementById('libraryMain');
+      const libSub = document.getElementById('librarySub');
+      if (!state.librarySub) {
+        libMain.classList.remove('hidden');
+        libSub.classList.add('hidden');
+
+        document.getElementById('bentoGrid').innerHTML = `
+          <button onclick="openLibrarySub('fav')" class="p-4 rounded-2xl border text-left flex flex-col justify-between gap-3 transition-transform active:scale-[0.98]" style="background:${bgCard}; border-color:${bdr};">
+            <svg class="w-5 h-5" fill="none" stroke="#e11d48" stroke-width="2" viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+            <div>
+              <div class="text-2xl font-extrabold tabular">${state.favorites.length}</div>
+              <div class="text-xs mt-0.5" style="color:${sub};">Favoritos</div>
+            </div>
+          </button>
+
+          <button onclick="openLibrarySub('offline')" class="p-4 rounded-2xl border text-left flex flex-col justify-between gap-3 transition-transform active:scale-[0.98]" style="background:${bgCard}; border-color:${bdr};">
+            <svg class="w-5 h-5" fill="none" stroke="${sub}" stroke-width="2" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <div>
+              <div class="text-2xl font-extrabold tabular">${state.offlineIds.length}</div>
+              <div class="text-xs mt-0.5" style="color:${sub};">Descargas offline</div>
+            </div>
+          </button>
+
+          <button onclick="openLibrarySub('notes')" class="p-4 rounded-2xl border text-left flex items-center justify-between gap-2 transition-transform active:scale-[0.98]" style="background:${bgCard}; border-color:${bdr};">
+            <div>
+              <div class="text-sm font-extrabold">Notas</div>
+              <div class="text-xs mt-0.5 tabular" style="color:${sub};">${state.notes.length} guardadas</div>
+            </div>
+            <svg class="w-4 h-4 opacity-55 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+          </button>
+
+          <button onclick="openLibrarySub('history')" class="p-4 rounded-2xl border text-left flex items-center justify-between gap-2 transition-transform active:scale-[0.98]" style="background:${bgCard}; border-color:${bdr};">
+            <div>
+              <div class="text-sm font-extrabold">Historial</div>
+              <div class="text-xs mt-0.5 tabular" style="color:${sub};">${state.historyIds.length} vistos</div>
+            </div>
+            <svg class="w-4 h-4 opacity-55 shrink-0" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+          </button>
+        `;
+
+        const colEl = document.getElementById('collectionsList');
+        colEl.style.borderColor = bdr;
+        colEl.innerHTML = state.collections.map((c) => `
+          <div onclick="openLibrarySub('col:${c.id}')" class="cursor-pointer py-4 flex items-center justify-between" style="border-color:${bdr};">
+            <span class="text-sm font-semibold">${c.name}</span>
+            <div class="flex items-center gap-2 text-xs tabular" style="color:${sub};">
+              <span>${c.items.length}</span>
+              <svg class="w-4 h-4 opacity-50" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+        `).join('');
+      } else {
+        libMain.classList.add('hidden');
+        libSub.classList.remove('hidden');
+        const subTitle = document.getElementById('librarySubTitle');
+        const subCount = document.getElementById('librarySubCount');
+        const subContent = document.getElementById('librarySubContent');
+
+        if (state.librarySub === 'notes') {
+          subTitle.textContent = 'Notas guardadas';
+          subCount.textContent = `${state.notes.length} apuntes`;
+          subContent.innerHTML = state.notes.map((n) => `
+            <div onclick="openPlayer('${n.videoId}')" class="cursor-pointer p-4 rounded-2xl border space-y-1.5" style="background:${bgCard}; border-color:${bdr};">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-bold truncate pr-2">${n.videoTitle}</span>
+                <span class="px-2 py-0.5 rounded-full font-bold tabular shrink-0" style="background:rgba(225,29,72,0.14); color:#f43f5e;">${n.time}</span>
+              </div>
+              <p class="text-xs leading-relaxed" style="color:${sub};">${n.text}</p>
+            </div>
+          `).join('');
+        } else {
+          let ids = [];
+          if (state.librarySub === 'fav') { subTitle.textContent = 'Favoritos'; ids = state.favorites; }
+          else if (state.librarySub === 'offline') { subTitle.textContent = 'Descargas offline'; ids = state.offlineIds; }
+          else if (state.librarySub === 'history') { subTitle.textContent = 'Historial'; ids = state.historyIds; }
+          else if (state.librarySub.startsWith('col:')) {
+            const c = state.collections.find((x) => 'col:' + x.id === state.librarySub);
+            subTitle.textContent = c ? c.name : 'Colección';
+            ids = c ? c.items : [];
+          }
+          const list = VIDEOS.filter((v) => ids.includes(v.id));
+          subCount.textContent = `${list.length} elementos`;
+          subContent.innerHTML = list.length
+            ? list.map((v) => renderCompactRow(v, bgCard, bdr, sub, true)).join('')
+            : `<div class="p-6 rounded-2xl border text-center text-xs" style="border-color:${bdr}; color:${sub};">Lista vacía.</div>`;
+        }
+      }
+
+      // 5. REPRODUCTOR
+      const cur = state.current;
+      document.getElementById('pipBtnTop').style.borderColor = bdr;
+      document.getElementById('playerModeBar').style.cssText = `background:${bgCard}; border-color:${bdr};`;
+      document.getElementById('tabModeVideo').style.cssText = state.mode === 'video' ? 'background:#e11d48; color:#fff;' : `color:${sub};`;
+      document.getElementById('tabModeAudio').style.cssText = state.mode === 'audio' ? 'background:#e11d48; color:#fff;' : `color:${sub};`;
+
+      const pCanvas = document.getElementById('playerCanvas');
+      pCanvas.style.borderColor = bdr;
+      if (state.mode === 'video') {
+        pCanvas.innerHTML = `
+          <div class="aspect-video p-4 flex flex-col justify-between text-white" style="background:${cur.gradient};">
+            <div class="flex items-center justify-between text-xs">
+              <span class="px-2.5 py-1 rounded-full font-semibold" style="background:rgba(0,0,0,0.5);">${state.sponsorBlock ? '1080p · SponsorBlock activo' : '1080p · Directo'}</span>
+              <span class="px-2.5 py-1 rounded-full font-semibold tabular" style="background:rgba(0,0,0,0.5);">0 anuncios</span>
+            </div>
+            <button onclick="togglePlay()" class="w-14 h-14 rounded-full mx-auto flex items-center justify-center text-lg shadow-lg" style="background:rgba(0,0,0,0.62);">
+              ${state.playing ? '⏸' : '▶'}
+            </button>
+            <div class="space-y-1.5">
+              <div class="h-1 rounded-full bg-white/25 overflow-hidden"><div class="h-full" style="width:42%; background:#e11d48;"></div></div>
+              <div class="flex justify-between text-xs tabular opacity-90"><span>04:18</span><span>${cur.duration}</span></div>
+            </div>
+          </div>`;
+      } else {
+        pCanvas.innerHTML = `
+          <div class="p-6 space-y-4 text-white" style="background:linear-gradient(145deg,#121218,#1d1d27);">
+            <div class="flex items-center gap-4">
+              <div class="w-16 h-16 rounded-2xl flex items-center justify-center font-bold text-xs shrink-0 border border-white/15" style="background:${cur.gradient};">M4A</div>
+              <div class="min-w-0">
+                <span class="text-xs px-2.5 py-0.5 rounded-full font-bold" style="background:rgba(16,185,129,0.18); color:#6ee7b7;">Audio en segundo plano activo</span>
+                <div class="text-sm font-bold truncate mt-1.5">${cur.title}</div>
+                <div class="text-xs opacity-65 mt-0.5">Sigue sonando con pantalla bloqueada · Controles MediaSession</div>
+              </div>
+            </div>
+          </div>`;
+      }
+
+      document.getElementById('pTitle').textContent = cur.title;
+      const isFav = state.favorites.includes(cur.id);
+      const isOff = state.offlineIds.includes(cur.id);
+      document.getElementById('playerActionRow').innerHTML = `
+        <button onclick="toggleFav('${cur.id}')" class="px-3.5 py-2 rounded-full text-xs font-bold border whitespace-nowrap" style="background:${isFav ? 'rgba(225,29,72,0.14)' : bgCard}; color:${isFav ? '#f43f5e' : fg}; border-color:${isFav ? '#e11d48' : bdr};">
+          ${isFav ? '♥ En Favoritos' : '♡ Favorito'}
+        </button>
+        <button onclick="toggleOffline('${cur.id}')" class="px-3.5 py-2 rounded-full text-xs font-bold border whitespace-nowrap" style="background:${isOff ? 'rgba(16,185,129,0.14)' : bgCard}; color:${isOff ? '#10b981' : fg}; border-color:${bdr};">
+          ${isOff ? '✓ Offline guardado' : '↓ Descargar offline'}
+        </button>
+        <button onclick="toggleNoteCreator(true)" class="px-3.5 py-2 rounded-full text-xs font-bold border whitespace-nowrap" style="background:${bgCard}; border-color:${bdr};">
+          ✎ Guardar nota
+        </button>
+        <button onclick="openColModal('${cur.id}')" class="px-3.5 py-2 rounded-full text-xs font-bold border whitespace-nowrap" style="background:${bgCard}; border-color:${bdr};">
+          + Colección
+        </button>
+      `;
+
+      const pChBox = document.getElementById('pChannelBox');
+      pChBox.style.background = bgCard;
+      pChBox.style.borderColor = bdr;
+      document.getElementById('pAvatar').style.background = '#e11d48';
+      document.getElementById('pAvatar').textContent = cur.channel.slice(0, 2).toUpperCase();
+      document.getElementById('pChannelName').textContent = cur.channel;
+      document.getElementById('pChannelSub').textContent = cur.handle;
+
+      const fol = isFollowing(cur.handle);
+      const pFol = document.getElementById('pFollowBtn');
+      pFol.textContent = fol ? 'Siguiendo' : '+ Seguir';
+      pFol.style.cssText = fol ? `background:${bgElev}; color:${fg};` : 'background:#e11d48; color:#fff;';
+
+      const nBox = document.getElementById('noteCreatorBox');
+      nBox.style.background = bgCard;
+      nBox.style.borderColor = bdr;
+      document.getElementById('noteInput').style.borderColor = bdr;
+
+      // PiP Flotante
+      document.getElementById('pipFloat').classList.toggle('hidden', !state.pip);
+      document.getElementById('pipStage').style.background = cur.gradient;
+      document.getElementById('pipCaption').textContent = cur.title;
+      document.getElementById('pipPlay').textContent = state.playing ? '⏸' : '▶';
+
+      // Bottom Nav
+      const bNav = document.getElementById('bottomNav');
+      bNav.style.background = d ? 'rgba(18,18,24,0.92)' : 'rgba(255,255,255,0.94)';
+      bNav.style.borderColor = bdr;
+      ['home', 'search', 'channels', 'library'].forEach((k) => {
+        const btn = document.getElementById('nav-' + k);
+        const act = state.tab === k;
+        btn.style.background = act ? bgElev : 'transparent';
+        btn.style.color = act ? fg : sub;
+      });
+
+      // Settings Sheet
+      const sPanel = document.getElementById('settingsPanel');
+      sPanel.style.background = d ? '#15151c' : '#ffffff';
+      sPanel.style.borderColor = bdr;
+      document.getElementById('connectedBadge').style.cssText = `background:${bgElev}; border-color:${bdr};`;
+      document.getElementById('engineBox').style.cssText = `background:${bgBase}; border-color:${bdr};`;
+      document.getElementById('serverInput').style.cssText = `background:${bgCard}; border-color:${bdr}; color:${fg};`;
+      document.getElementById('spRow').style.borderColor = bdr;
+      document.getElementById('spSwitch').style.background = state.sponsorBlock ? '#e11d48' : (d ? '#3f3f46' : '#cbd5e1');
+      document.getElementById('spThumb').style.transform = state.sponsorBlock ? 'translateX(20px)' : 'translateX(0)';
+      document.getElementById('sleepGrid').innerHTML = ['Off', '15 min', '30 min', '60 min'].map((s) => {
+        const act = state.sleep === s;
+        const st = act
+          ? `background:${d ? '#ffffff' : '#0f172a'}; color:${d ? '#09090c' : '#ffffff'}; border-color:transparent;`
+          : `background:${bgElev}; color:${sub}; border-color:${bdr};`;
+        return `<button onclick="selectSleep('${s}')" class="py-2.5 rounded-xl text-xs font-bold border" style="${st}">${s}</button>`;
+      }).join('');
+
+      // Collection Picker Modal
+      const colPanel = document.getElementById('colPanel');
+      colPanel.style.background = d ? '#15151c' : '#ffffff';
+      colPanel.style.borderColor = bdr;
+      if (state.colPickerVideoId) {
+        const targetV = VIDEOS.find((v) => v.id === state.colPickerVideoId);
+        document.getElementById('colModalVideoTitle').textContent = targetV ? targetV.title : '';
+        document.getElementById('colPickerList').innerHTML = state.collections.map((c) => {
+          const has = c.items.includes(state.colPickerVideoId);
+          return `
+            <button onclick="toggleVideoInCol('${c.id}')" class="w-full p-3.5 rounded-2xl border flex items-center justify-between text-left" style="background:${has ? 'rgba(225,29,72,0.12)' : bgCard}; border-color:${has ? '#e11d48' : bdr};">
+              <span class="text-sm font-bold">${c.name}</span>
+              <span class="text-xs font-bold" style="color:${has ? '#f43f5e' : sub};">${has ? '✓ Guardado' : '+ Agregar'}</span>
+            </button>`;
+        }).join('');
+      }
+
+      // Plus Sheet
+      const pPanel = document.getElementById('plusPanel');
+      pPanel.style.background = d ? '#15151c' : '#ffffff';
+      pPanel.style.borderColor = bdr;
+      document.getElementById('plusInput').style.cssText = `background:${bgBase}; border-color:${bdr}; color:${fg};`;
+    }
+
+    render();
+  </script>
+</body>
+</html>

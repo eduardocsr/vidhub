@@ -1,0 +1,964 @@
+import React, { useEffect, useState, useRef, useCallback } from 'react';
+import Header from './components/Header';
+import BottomDock from './components/BottomDock';
+import { VideoCard } from './components/VideoCard';
+import SearchView from './components/SearchView';
+import ChannelsView from './components/ChannelsView';
+import LibraryView from './components/LibraryView';
+import PlayerView from './components/PlayerView';
+import SettingsSheet from './components/SettingsSheet';
+import { QuickAddSheet, CollectionPickerSheet } from './components/Modals';
+import { api, getDefaultServerUrl, setServerUrl, fetchSponsorSegments } from './services/api';
+import {
+  listOfflineMedia,
+  saveOfflineMedia,
+  getOfflineMediaBlob,
+  removeOfflineMedia,
+} from './services/offlineDb';
+
+const HOME_FILTERS = [
+  { label: 'Todo', query: 'tecnologia programacion musica' },
+  { label: 'Sin ver', query: null },
+  { label: 'Música', query: 'exitos musica latina acustico lofi' },
+  { label: 'Cursos', query: 'curso completo español programacion arquitectura' },
+  { label: 'IA & Dev', query: 'inteligencia artificial desarrollo software nodejs' },
+];
+
+const DEFAULT_COLLECTIONS = [
+  { id: 'col-cursos', name: 'Cursos & Tutoriales', items: [] },
+  { id: 'col-ia', name: 'Desarrollo & IA', items: [] },
+  { id: 'col-musica', name: 'Música & Lo-Fi', items: [] },
+];
+
+const DEFAULT_CHANNELS = [
+  { key: '@midudev', name: 'Midudev', handleDisplay: '@midudev' },
+];
+
+function readLocal(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export default function App() {
+  const [theme, setTheme] = useState(() => localStorage.getItem('vidhub_theme') || 'dark');
+  const [serverUrl, setServerUrlState] = useState(() => getDefaultServerUrl());
+  const [health, setHealth] = useState(null);
+  const [updatingEngine, setUpdatingEngine] = useState(false);
+
+  const [activeTab, setActiveTab] = useState('home'); // 'home' | 'search' | 'channels' | 'library'
+  const [homeFilter, setHomeFilter] = useState('Todo');
+  const [homeVideos, setHomeVideos] = useState([]);
+  const [loadingHome, setLoadingHome] = useState(false);
+  const feedCacheRef = useRef({});
+
+  // Datos del usuario persistidos localmente
+  const [favorites, setFavorites] = useState(() => readLocal('vidhub_favorites', []));
+  const [collections, setCollections] = useState(() => readLocal('vidhub_collections', DEFAULT_COLLECTIONS));
+  const [followedChannels, setFollowedChannels] = useState(() => readLocal('vidhub_channels', DEFAULT_CHANNELS));
+  const [notes, setNotes] = useState(() => readLocal('vidhub_notes', []));
+  const [history, setHistory] = useState(() => readLocal('vidhub_history', []));
+  const [watchedMap, setWatchedMap] = useState(() => readLocal('vidhub_watched', {}));
+  const [sponsorBlock, setSponsorBlock] = useState(() => readLocal('vidhub_sponsorblock', true));
+  const [autoPlayNext, setAutoPlayNext] = useState(() => readLocal('vidhub_autoplay', true));
+  const [offlineItems, setOfflineItems] = useState([]);
+  const libraryHydratedRef = useRef(false);
+
+  // Navegación secundaria y modales
+  const [selectedChannel, setSelectedChannel] = useState(null);
+  const [quickSearchSeed, setQuickSearchSeed] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [collectionTargetVideo, setCollectionTargetVideo] = useState(null);
+
+  // Estado del Reproductor Inteligente y Cola Continua
+  const [currentVideoData, setCurrentVideoData] = useState(null);
+  const [playQueue, setPlayQueue] = useState([]);
+  const [loadingVideo, setLoadingVideo] = useState(false);
+  const [playerExpanded, setPlayerExpanded] = useState(false);
+  const [playerMode, setPlayerMode] = useState('video'); // 'video' | 'audio'
+  const [sponsorSegments, setSponsorSegments] = useState([]);
+  const [initialSeekTime, setInitialSeekTime] = useState(null);
+  const [downloadingOffline, setDownloadingOffline] = useState(false);
+  const activeBlobUrlRef = useRef(null);
+  const playRequestSeqRef = useRef(0);
+
+  // Temporizador de apagado
+  const [sleepMinutes, setSleepMinutes] = useState(0);
+  const [sleepDeadline, setSleepDeadline] = useState(null);
+  const [sleepRemainingMin, setSleepRemainingMin] = useState(null);
+  const [pauseSignal, setPauseSignal] = useState(0);
+
+  // Toast
+  const [toastText, setToastText] = useState('');
+  const toastTimerRef = useRef(null);
+
+  const showToast = useCallback((msg) => {
+    setToastText(msg);
+    clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastText(''), 2600);
+  }, []);
+
+  // Sincronizar tema Día / Noche
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('vidhub_theme', theme);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#09090c' : '#f5f6f9');
+  }, [theme]);
+
+  // Persistir colecciones, favoritos, canales, notas, historial
+  useEffect(() => { localStorage.setItem('vidhub_favorites', JSON.stringify(favorites)); }, [favorites]);
+  useEffect(() => { localStorage.setItem('vidhub_collections', JSON.stringify(collections)); }, [collections]);
+  useEffect(() => { localStorage.setItem('vidhub_channels', JSON.stringify(followedChannels)); }, [followedChannels]);
+  useEffect(() => { localStorage.setItem('vidhub_notes', JSON.stringify(notes)); }, [notes]);
+  useEffect(() => { localStorage.setItem('vidhub_history', JSON.stringify(history)); }, [history]);
+  useEffect(() => { localStorage.setItem('vidhub_watched', JSON.stringify(watchedMap)); }, [watchedMap]);
+  useEffect(() => { localStorage.setItem('vidhub_sponsorblock', JSON.stringify(sponsorBlock)); }, [sponsorBlock]);
+  useEffect(() => { localStorage.setItem('vidhub_autoplay', JSON.stringify(autoPlayNext)); }, [autoPlayNext]);
+
+  // Sincronización bidireccional de Biblioteca con el servidor (PC <-> Celular por Tailscale)
+  const lastSyncedAtRef = useRef(0);
+
+  const applyRemoteLibrary = useCallback((d) => {
+    if (!d) return;
+    if (Array.isArray(d.favorites)) setFavorites(d.favorites);
+    if (Array.isArray(d.collections) && d.collections.length > 0) setCollections(d.collections);
+    if (Array.isArray(d.followedChannels)) setFollowedChannels(d.followedChannels);
+    if (Array.isArray(d.notes)) setNotes(d.notes);
+    if (Array.isArray(d.history)) setHistory(d.history);
+    if (d.watchedMap && typeof d.watchedMap === 'object') setWatchedMap(d.watchedMap);
+    if (d.updatedAt) lastSyncedAtRef.current = d.updatedAt;
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    libraryHydratedRef.current = false;
+
+    api
+      .getLibrary(serverUrl)
+      .then((res) => {
+        if (cancelled) return;
+        if (res?.exists && res.data) {
+          applyRemoteLibrary(res.data);
+        } else {
+          // Subir copia inicial local al servidor para estrenar library.json sin perder datos actuales
+          api.saveLibrary(
+            { favorites, collections, followedChannels, notes, history, watchedMap },
+            serverUrl
+          ).then((r) => {
+            if (r?.updatedAt) lastSyncedAtRef.current = r.updatedAt;
+          }).catch(() => {});
+        }
+        libraryHydratedRef.current = true;
+      })
+      .catch(() => {
+        libraryHydratedRef.current = true;
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverUrl]);
+
+  // Al volver a la app (cambiar de pestaña o desbloquear el celular) traer cambios hechos en otro dispositivo
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      api
+        .getLibrary(serverUrl)
+        .then((res) => {
+          if (res?.exists && res.data?.updatedAt && res.data.updatedAt > lastSyncedAtRef.current) {
+            applyRemoteLibrary(res.data);
+          }
+        })
+        .catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [serverUrl, applyRemoteLibrary]);
+
+  useEffect(() => {
+    if (!libraryHydratedRef.current) return undefined;
+    const timer = setTimeout(() => {
+      api
+        .saveLibrary(
+          { favorites, collections, followedChannels, notes, history, watchedMap },
+          serverUrl
+        )
+        .then((r) => {
+          if (r?.updatedAt) lastSyncedAtRef.current = r.updatedAt;
+        })
+        .catch(() => {});
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [favorites, collections, followedChannels, notes, history, watchedMap, serverUrl]);
+
+  // Cargar descargas offline guardadas en IndexedDB
+  const refreshOfflineList = useCallback(() => {
+    listOfflineMedia().then(setOfflineItems).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshOfflineList();
+  }, [refreshOfflineList]);
+
+  // Verificar salud del motor
+  const checkBackendHealth = useCallback(async (targetUrl = serverUrl) => {
+    try {
+      const data = await api.getHealth(targetUrl);
+      setHealth(data);
+      return true;
+    } catch {
+      setHealth(null);
+      return false;
+    }
+  }, [serverUrl]);
+
+  useEffect(() => {
+    checkBackendHealth(serverUrl);
+    const interval = setInterval(() => checkBackendHealth(serverUrl), 30000);
+    return () => clearInterval(interval);
+  }, [checkBackendHealth, serverUrl]);
+
+  // Cargar feed de Inicio por categoría
+  const loadHomeCategory = useCallback(async (filterLabel, baseUrl = serverUrl) => {
+    const found = HOME_FILTERS.find((f) => f.label === filterLabel);
+    const queryToUse = found?.query || HOME_FILTERS[0].query;
+
+    if (feedCacheRef.current[`${baseUrl}::${queryToUse}`]) {
+      setHomeVideos(feedCacheRef.current[`${baseUrl}::${queryToUse}`]);
+      return;
+    }
+
+    setLoadingHome(true);
+    try {
+      const res = await api.search(queryToUse, baseUrl);
+      const list = Array.isArray(res.results) ? res.results : [];
+      feedCacheRef.current[`${baseUrl}::${queryToUse}`] = list;
+      setHomeVideos(list);
+    } catch {
+      // Si el motor aún está apagado, se mostrará aviso amigable
+    } finally {
+      setLoadingHome(false);
+    }
+  }, [serverUrl]);
+
+  useEffect(() => {
+    if (homeFilter !== 'Sin ver') {
+      loadHomeCategory(homeFilter, serverUrl);
+    }
+  }, [homeFilter, serverUrl, loadHomeCategory]);
+
+  // Temporizador de apagado automático
+  useEffect(() => {
+    if (!sleepDeadline) {
+      setSleepRemainingMin(null);
+      return undefined;
+    }
+    const tick = () => {
+      const diffMs = sleepDeadline - Date.now();
+      if (diffMs <= 0) {
+        setSleepDeadline(null);
+        setSleepMinutes(0);
+        setSleepRemainingMin(null);
+        setPauseSignal((n) => n + 1);
+        showToast('Temporizador finalizado · Reproducción pausada');
+      } else {
+        setSleepRemainingMin(Math.max(1, Math.ceil(diffMs / 60000)));
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 10000);
+    return () => clearInterval(timer);
+  }, [sleepDeadline, showToast]);
+
+  const handleSelectSleepMinutes = (mins) => {
+    setSleepMinutes(mins);
+    if (mins <= 0) {
+      setSleepDeadline(null);
+      showToast('Temporizador desactivado');
+    } else {
+      setSleepDeadline(Date.now() + mins * 60 * 1000);
+      showToast(`Apagado automático en ${mins} min`);
+    }
+  };
+
+  // Reproducir cualquier video con cambio visual INSTANTÁNEO (0ms)
+  const handlePlayById = async (
+    videoId,
+    summaryFallback = null,
+    seekToSeconds = null,
+    { expand = true } = {}
+  ) => {
+    if (!videoId) return;
+    playRequestSeqRef.current += 1;
+    const reqSeq = playRequestSeqRef.current;
+
+    if (activeBlobUrlRef.current) {
+      URL.revokeObjectURL(activeBlobUrlRef.current);
+      activeBlobUrlRef.current = null;
+    }
+
+    if (expand) setPlayerExpanded(true);
+    setInitialSeekTime(seekToSeconds);
+    setSponsorSegments([]);
+
+    // Actualización optimista inmediata: cambia título, miniatura y canal en 0ms sin esperar a yt-dlp
+    if (summaryFallback) {
+      setCurrentVideoData({
+        id: videoId,
+        title: summaryFallback.title || 'Cargando...',
+        channel: summaryFallback.channel || '',
+        channelHandle: summaryFallback.channelHandle || null,
+        channelId: summaryFallback.channelId || null,
+        duration: summaryFallback.duration || null,
+        thumbnail: summaryFallback.thumbnail || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        description: '',
+        chapters: [],
+      });
+      setLoadingVideo(false);
+      setHistory((prev) => [summaryFallback, ...prev.filter((x) => x.id !== summaryFallback.id)].slice(0, 60));
+    } else {
+      setCurrentVideoData({
+        id: videoId,
+        title: 'Cargando video...',
+        channel: 'YouTube',
+        thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        description: '',
+        chapters: [],
+      });
+      setLoadingVideo(true);
+    }
+
+    try {
+      const fullVideo = await api.getVideo(videoId, serverUrl);
+      if (reqSeq !== playRequestSeqRef.current) return;
+
+      setCurrentVideoData(fullVideo);
+      setHistory((prev) => [
+        {
+          id: fullVideo.id,
+          title: fullVideo.title,
+          channel: fullVideo.channel,
+          channelHandle: fullVideo.channelHandle,
+          channelId: fullVideo.channelId,
+          duration: fullVideo.duration,
+          thumbnail: fullVideo.thumbnail,
+        },
+        ...prev.filter((x) => x.id !== fullVideo.id),
+      ].slice(0, 60));
+
+      fetchSponsorSegments(videoId).then((segs) => {
+        if (reqSeq === playRequestSeqRef.current) setSponsorSegments(segs);
+      });
+    } catch (err) {
+      if (reqSeq !== playRequestSeqRef.current) return;
+      showToast(err.message || 'No se pudo abrir el stream del video');
+    } finally {
+      if (reqSeq === playRequestSeqRef.current) {
+        setLoadingVideo(false);
+      }
+    }
+  };
+
+  const handlePlayVideo = (videoObj, queueList = null) => {
+    if (Array.isArray(queueList) && queueList.length > 0) {
+      setPlayQueue(queueList);
+    } else if (!playQueue.some((item) => item.id === videoObj.id)) {
+      setPlayQueue(homeVideos.length > 0 ? homeVideos : [videoObj]);
+    }
+    handlePlayById(videoObj.id, videoObj, null, { expand: true });
+  };
+
+  // Cola efectiva para Auto-Next, botones Siguiente/Anterior y Pre-carga en segundo plano
+  const effectiveQueue = playQueue.length > 0 ? playQueue : homeVideos;
+  const currentQueueIdx = currentVideoData
+    ? effectiveQueue.findIndex((item) => item.id === currentVideoData.id)
+    : -1;
+  const hasPrevInQueue = currentQueueIdx > 0;
+  const hasNextInQueue =
+    currentQueueIdx !== -1
+      ? currentQueueIdx < effectiveQueue.length - 1
+      : effectiveQueue.length > 1;
+
+  const handlePlayNext = () => {
+    if (!effectiveQueue.length) return;
+    const nextIdx = currentQueueIdx !== -1 ? currentQueueIdx + 1 : 0;
+    const nextVideo = effectiveQueue[nextIdx];
+    if (nextVideo) {
+      handlePlayById(nextVideo.id, nextVideo, null, { expand: playerExpanded });
+    }
+  };
+
+  const handlePlayPrev = () => {
+    if (currentQueueIdx > 0) {
+      const prevVideo = effectiveQueue[currentQueueIdx - 1];
+      if (prevVideo) {
+        handlePlayById(prevVideo.id, prevVideo, null, { expand: playerExpanded });
+      }
+    }
+  };
+
+  // Pre-carga inteligente en segundo plano de los próximos 2 videos de la cola
+  useEffect(() => {
+    if (!currentVideoData?.id || currentVideoData.offlineBlobUrl || !effectiveQueue.length) {
+      return undefined;
+    }
+    const startIdx = currentQueueIdx !== -1 ? currentQueueIdx + 1 : 0;
+    const nextIds = effectiveQueue
+      .slice(startIdx, startIdx + 3)
+      .filter((v) => v && v.id && v.id !== currentVideoData.id)
+      .slice(0, 2)
+      .map((v) => v.id);
+
+    if (nextIds.length === 0) return undefined;
+
+    const timer = setTimeout(() => {
+      api.prefetch(nextIds, serverUrl).catch(() => {});
+    }, 2200);
+
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentVideoData?.id, currentQueueIdx, serverUrl]);
+
+  // Reproducir desde IndexedDB (Descargas offline sin internet)
+  const handlePlayOfflineItem = async (offlineSummary) => {
+    try {
+      const record = await getOfflineMediaBlob(offlineSummary.id);
+      if (!record || !record.blob) {
+        showToast('No se encontró el archivo offline local');
+        return;
+      }
+      if (activeBlobUrlRef.current) {
+        URL.revokeObjectURL(activeBlobUrlRef.current);
+      }
+      const blobUrl = URL.createObjectURL(record.blob);
+      activeBlobUrlRef.current = blobUrl;
+
+      setPlayerMode(record.mediaType === 'video' ? 'video' : 'audio');
+      setSponsorSegments([]);
+      setCurrentVideoData({
+        ...offlineSummary,
+        offlineBlobUrl: blobUrl,
+        videoUrl: blobUrl,
+        audioUrl: blobUrl,
+      });
+      setPlayerExpanded(true);
+      showToast('Reproduciendo descarga offline local');
+    } catch {
+      showToast('Error al abrir archivo offline');
+    }
+  };
+
+  const handleDownloadOffline = async (videoData, mediaType = 'audio') => {
+    if (!videoData?.id || downloadingOffline) return;
+    setDownloadingOffline(true);
+    showToast('Descargando para modo sin conexión...');
+    try {
+      const url = api.getDownloadUrl(videoData.id, mediaType, serverUrl);
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('No se pudo descargar el archivo');
+      const blob = await res.blob();
+      await saveOfflineMedia(videoData, blob, mediaType);
+      refreshOfflineList();
+      showToast('Guardado en Biblioteca → Descargas offline');
+    } catch (err) {
+      showToast(err.message || 'Error al guardar descarga offline');
+    } finally {
+      setDownloadingOffline(false);
+    }
+  };
+
+  const handleDeleteOffline = async (id) => {
+    await removeOfflineMedia(id);
+    refreshOfflineList();
+    showToast('Descarga offline eliminada');
+  };
+
+  // Favoritos
+  const handleToggleFavorite = (video) => {
+    if (!video?.id) return;
+    setFavorites((prev) => {
+      const exists = prev.some((v) => v.id === video.id);
+      if (exists) {
+        showToast('Quitado de Favoritos');
+        return prev.filter((v) => v.id !== video.id);
+      }
+      showToast('Guardado en Favoritos');
+      return [
+        {
+          id: video.id,
+          title: video.title,
+          channel: video.channel,
+          channelHandle: video.channelHandle || null,
+          channelId: video.channelId || null,
+          duration: video.duration,
+          thumbnail: video.thumbnail,
+        },
+        ...prev,
+      ];
+    });
+  };
+
+  // Colecciones
+  const handleToggleVideoInCollection = (colId, video) => {
+    setCollections((prev) =>
+      prev.map((col) => {
+        if (col.id !== colId) return col;
+        const exists = col.items.some((i) => i.id === video.id);
+        showToast(exists ? `Quitado de ${col.name}` : `Guardado en ${col.name}`);
+        return {
+          ...col,
+          items: exists
+            ? col.items.filter((i) => i.id !== video.id)
+            : [
+                {
+                  id: video.id,
+                  title: video.title,
+                  channel: video.channel,
+                  channelHandle: video.channelHandle || null,
+                  channelId: video.channelId || null,
+                  duration: video.duration,
+                  thumbnail: video.thumbnail,
+                },
+                ...col.items,
+              ],
+        };
+      })
+    );
+  };
+
+  const handleCreateCollection = (name, optionalVideo = null) => {
+    const newCol = {
+      id: `col-${Date.now()}`,
+      name,
+      items: optionalVideo
+        ? [
+            {
+              id: optionalVideo.id,
+              title: optionalVideo.title,
+              channel: optionalVideo.channel,
+              duration: optionalVideo.duration,
+              thumbnail: optionalVideo.thumbnail,
+            },
+          ]
+        : [],
+    };
+    setCollections((prev) => [...prev, newCol]);
+    showToast(`Colección "${name}" creada`);
+  };
+
+  const handleDeleteCollection = (colId) => {
+    setCollections((prev) => prev.filter((c) => c.id !== colId));
+    showToast('Colección eliminada');
+  };
+
+  // Canales
+  const handleToggleFollowChannel = (chObj) => {
+    if (!chObj?.key) return;
+    setFollowedChannels((prev) => {
+      const exists = prev.some((c) => c.key.toLowerCase() === chObj.key.toLowerCase());
+      if (exists) {
+        showToast(`Dejaste de seguir a ${chObj.name || chObj.key}`);
+        return prev.filter((c) => c.key.toLowerCase() !== chObj.key.toLowerCase());
+      }
+      showToast(`Siguiendo a ${chObj.name || chObj.key}`);
+      return [
+        {
+          key: chObj.key,
+          name: chObj.name || chObj.key,
+          handleDisplay: chObj.handleDisplay || chObj.key,
+          subscriberCount: chObj.subscriberCount || null,
+          avatar: chObj.avatar || null,
+        },
+        ...prev,
+      ];
+    });
+  };
+
+  const handleAddChannelByInput = async (rawHandle) => {
+    try {
+      const data = await api.getChannel(rawHandle, serverUrl);
+      const entry = {
+        key: data.handle || rawHandle,
+        name: data.channel || rawHandle,
+        handleDisplay: data.handle || rawHandle,
+        subscriberCount: data.subscriberCount || null,
+        avatar: data.avatar || null,
+        videoIds: (data.videos || []).map((v) => v.id),
+      };
+      setFollowedChannels((prev) => [
+        entry,
+        ...prev.filter((c) => c.key.toLowerCase() !== entry.key.toLowerCase()),
+      ]);
+      setSelectedChannel(entry);
+      setActiveTab('channels');
+      setPlayerExpanded(false);
+      showToast(`Canal ${entry.name} agregado`);
+    } catch (err) {
+      showToast(err.message || 'No se encontró ese canal');
+    }
+  };
+
+  const handleCacheChannelMeta = (meta) => {
+    setFollowedChannels((prev) =>
+      prev.map((c) =>
+        c.key.toLowerCase() === meta.key.toLowerCase()
+          ? { ...c, ...meta }
+          : c
+      )
+    );
+  };
+
+  // Notas con marca de tiempo
+  const handleSaveNote = (notePayload) => {
+    const newNote = {
+      id: `note-${Date.now()}`,
+      ...notePayload,
+      createdAt: Date.now(),
+    };
+    setNotes((prev) => [newNote, ...prev]);
+    showToast('Nota guardada en Biblioteca');
+  };
+
+  const handleJumpToNote = (note) => {
+    handlePlayById(
+      note.videoId,
+      {
+        id: note.videoId,
+        title: note.videoTitle,
+        channel: note.channel || '',
+        thumbnail: note.thumbnail || null,
+      },
+      note.timestamp
+    );
+  };
+
+  // Progreso de visualización
+  const handleProgressUpdate = useCallback((video, pct) => {
+    setWatchedMap((prev) => {
+      const prevPct = prev[video.id] || 0;
+      if (Math.abs(pct - prevPct) < 4 && pct < 95) return prev;
+      return { ...prev, [video.id]: Math.max(prevPct, pct) };
+    });
+  }, []);
+
+  // Guardar URL del servidor / Tailscale y actualizar motor
+  const handleSaveServerUrl = async (nextUrl) => {
+    const saved = setServerUrl(nextUrl);
+    setServerUrlState(saved);
+    const ok = await checkBackendHealth(saved);
+    if (ok) {
+      showToast(`Conectado a ${saved}`);
+      loadHomeCategory(homeFilter, saved);
+    } else {
+      showToast('URL guardada, pero el servidor no responde');
+    }
+  };
+
+  const handleUpdateEngine = async () => {
+    setUpdatingEngine(true);
+    try {
+      const res = await api.updateEngine(serverUrl);
+      await checkBackendHealth(serverUrl);
+      showToast(`Motor actualizado: yt-dlp ${res.ytdlpVersion}`);
+    } catch (err) {
+      showToast(err.message || 'Error al actualizar yt-dlp');
+    } finally {
+      setUpdatingEngine(false);
+    }
+  };
+
+  // Navegación desde el Dock
+  const handleSelectTab = (tab) => {
+    setActiveTab(tab);
+    setPlayerExpanded(false);
+    if (tab === 'channels') setSelectedChannel(null);
+  };
+
+  const handleOpenChannel = (ch) => {
+    setSelectedChannel(ch);
+    setActiveTab('channels');
+    setPlayerExpanded(false);
+  };
+
+  const displayedHomeVideos =
+    homeFilter === 'Sin ver'
+      ? homeVideos.filter((v) => !(watchedMap[v.id] > 15))
+      : homeVideos;
+
+  const isInAnyCol = (videoId) =>
+    collections.some((c) => c.items.some((i) => i.id === videoId));
+
+  return (
+    <div className="app-container">
+      <Header
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onGoHome={() => handleSelectTab('home')}
+        health={health}
+        serverUrl={serverUrl}
+        sleepRemainingMin={sleepRemainingMin}
+      />
+
+      <main className="page-body">
+        {/* Reproductor persistente (Expandido o Mini-barra flotante) */}
+        <PlayerView
+          serverUrl={serverUrl}
+          videoData={currentVideoData}
+          loadingVideo={loadingVideo}
+          expanded={playerExpanded}
+          onExpand={() => setPlayerExpanded(true)}
+          onMinimize={() => setPlayerExpanded(false)}
+          onClosePlayer={() => {
+            setPlayerExpanded(false);
+            setCurrentVideoData(null);
+          }}
+          mode={playerMode}
+          onChangeMode={(m) => {
+            setPlayerMode(m);
+            showToast(
+              m === 'audio'
+                ? 'Modo Segundo Plano activo (pantalla bloqueada)'
+                : 'Modo Video HD activo'
+            );
+          }}
+          sponsorSegments={sponsorSegments}
+          sponsorBlockEnabled={sponsorBlock}
+          initialSeekTime={initialSeekTime}
+          onClearInitialSeek={() => setInitialSeekTime(null)}
+          isFavorite={Boolean(currentVideoData && favorites.some((f) => f.id === currentVideoData.id))}
+          isOfflineSaved={Boolean(currentVideoData && offlineItems.some((o) => o.id === currentVideoData.id))}
+          downloadingOffline={downloadingOffline}
+          onToggleFavorite={handleToggleFavorite}
+          onDownloadOffline={handleDownloadOffline}
+          onSaveNote={handleSaveNote}
+          onOpenCollectionPicker={setCollectionTargetVideo}
+          followedChannels={followedChannels}
+          onToggleFollowChannel={handleToggleFollowChannel}
+          onOpenChannel={handleOpenChannel}
+          onProgressUpdate={handleProgressUpdate}
+          relatedVideos={effectiveQueue}
+          onPlayVideo={(v) => handlePlayVideo(v, effectiveQueue)}
+          autoPlayNext={autoPlayNext}
+          onToggleAutoPlayNext={() => {
+            setAutoPlayNext((v) => {
+              showToast(!v ? 'Reproducción continua automática activada' : 'Reproducción automática desactivada');
+              return !v;
+            });
+          }}
+          onPlayNext={handlePlayNext}
+          onPlayPrev={handlePlayPrev}
+          hasNext={hasNextInQueue}
+          hasPrev={hasPrevInQueue}
+          pauseSignal={pauseSignal}
+          showToast={showToast}
+        />
+
+        {/* Vistas principales cuando el reproductor no ocupa pantalla completa */}
+        {!playerExpanded && (
+          <>
+            {/* 1. INICIO */}
+            {activeTab === 'home' && (
+              <div>
+                <div className="pills-row">
+                  {HOME_FILTERS.map((f) => (
+                    <button
+                      key={f.label}
+                      onClick={() => setHomeFilter(f.label)}
+                      className={`filter-pill ${homeFilter === f.label ? 'active' : ''}`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                {loadingHome && (
+                  <div className="video-grid">
+                    {[1, 2, 3, 4, 5, 6].map((n) => (
+                      <div key={n} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                        <div className="skeleton" style={{ width: '100%', aspectRatio: '16/9' }} />
+                        <div className="skeleton" style={{ height: 20, width: '85%' }} />
+                        <div className="skeleton" style={{ height: 16, width: '50%' }} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {!loadingHome && displayedHomeVideos.length > 0 && (
+                  <div className="video-grid">
+                    {displayedHomeVideos.map((video) => (
+                      <VideoCard
+                        key={video.id}
+                        video={video}
+                        watchedPct={watchedMap[video.id] || 0}
+                        isFavorite={favorites.some((f) => f.id === video.id)}
+                        inAnyCollection={isInAnyCol(video.id)}
+                        onPlay={(v) => handlePlayVideo(v, displayedHomeVideos)}
+                        onToggleFavorite={handleToggleFavorite}
+                        onOpenCollectionPicker={setCollectionTargetVideo}
+                        onOpenChannel={handleOpenChannel}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {!loadingHome && displayedHomeVideos.length === 0 && (
+                  <div
+                    style={{
+                      marginTop: 24,
+                      padding: 32,
+                      borderRadius: 24,
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border-subtle)',
+                      textAlign: 'center',
+                    }}
+                  >
+                    <h3 style={{ margin: '0 0 8px', fontSize: '1.05rem', fontWeight: 800 }}>
+                      {health?.status === 'ok'
+                        ? 'No hay videos sin ver en esta categoría'
+                        : 'Conectando con el motor de VidHub'}
+                    </h3>
+                    <p style={{ margin: '0 0 18px', fontSize: '0.84rem', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                      {health?.status === 'ok'
+                        ? 'Prueba seleccionando otra categoría o usa la pestaña Buscar.'
+                        : `Asegúrate de que el backend esté activo en ${serverUrl} o configura la IP Tailscale de tu Android.`}
+                    </p>
+                    <button
+                      onClick={() => (health?.status === 'ok' ? setHomeFilter('Todo') : setSettingsOpen(true))}
+                      className="btn-primary"
+                    >
+                      {health?.status === 'ok' ? 'Ver Todo' : 'Abrir Ajustes del motor'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 2. BUSCAR */}
+            {activeTab === 'search' && (
+              <SearchView
+                serverUrl={serverUrl}
+                api={api}
+                watchedMap={watchedMap}
+                collections={collections}
+                followedChannels={followedChannels}
+                onPlayVideo={handlePlayVideo}
+                onPlayById={(id) => handlePlayById(id)}
+                onOpenCollectionPicker={setCollectionTargetVideo}
+                onOpenChannel={handleOpenChannel}
+                onToggleFollowChannel={handleToggleFollowChannel}
+                initialQuery={quickSearchSeed}
+                showToast={showToast}
+              />
+            )}
+
+            {/* 3. CANALES */}
+            {activeTab === 'channels' && (
+              <ChannelsView
+                serverUrl={serverUrl}
+                api={api}
+                followedChannels={followedChannels}
+                selectedChannel={selectedChannel}
+                onSelectChannel={setSelectedChannel}
+                onToggleFollowChannel={handleToggleFollowChannel}
+                onOpenAddModal={() => setQuickAddOpen(true)}
+                watchedMap={watchedMap}
+                collections={collections}
+                onPlayVideo={handlePlayVideo}
+                onOpenCollectionPicker={setCollectionTargetVideo}
+                onCacheChannelMeta={handleCacheChannelMeta}
+                showToast={showToast}
+              />
+            )}
+
+            {/* 4. BIBLIOTECA */}
+            {activeTab === 'library' && (
+              <LibraryView
+                favorites={favorites}
+                offlineItems={offlineItems}
+                notes={notes}
+                history={history}
+                collections={collections}
+                watchedMap={watchedMap}
+                onPlayVideo={handlePlayVideo}
+                onPlayOfflineItem={handlePlayOfflineItem}
+                onDeleteOfflineItem={handleDeleteOffline}
+                onJumpToNote={handleJumpToNote}
+                onDeleteNote={(id) => {
+                  setNotes((prev) => prev.filter((n) => n.id !== id));
+                  showToast('Nota eliminada');
+                }}
+                onClearHistory={() => {
+                  setHistory([]);
+                  setWatchedMap({});
+                  showToast('Historial limpiado');
+                }}
+                onOpenCollectionPicker={setCollectionTargetVideo}
+                onCreateCollection={handleCreateCollection}
+                onDeleteCollection={handleDeleteCollection}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Barra inferior flotante de 5 botones */}
+      <BottomDock
+        activeTab={playerExpanded ? '' : activeTab}
+        onSelectTab={handleSelectTab}
+        onOpenQuickAdd={() => setQuickAddOpen(true)}
+      />
+
+      {/* Ajustes del motor (Bottom Sheet) */}
+      <SettingsSheet
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        health={health}
+        serverUrl={serverUrl}
+        onSaveServerUrl={handleSaveServerUrl}
+        onUpdateEngine={handleUpdateEngine}
+        updatingEngine={updatingEngine}
+        sponsorBlock={sponsorBlock}
+        onToggleSponsorBlock={() => {
+          setSponsorBlock((v) => {
+            showToast(!v ? 'SponsorBlock automático activado' : 'SponsorBlock desactivado');
+            return !v;
+          });
+        }}
+        sleepMinutes={sleepMinutes}
+        onSelectSleepMinutes={handleSelectSleepMinutes}
+      />
+
+      {/* Acción rápida (+) */}
+      <QuickAddSheet
+        open={quickAddOpen}
+        onClose={() => setQuickAddOpen(false)}
+        onPlayById={(id) => handlePlayById(id)}
+        onAddChannelByInput={handleAddChannelByInput}
+        onQuickSearch={(q) => {
+          setQuickSearchSeed(q);
+          setActiveTab('search');
+          setPlayerExpanded(false);
+        }}
+      />
+
+      {/* Guardar en Colección */}
+      <CollectionPickerSheet
+        video={collectionTargetVideo}
+        onClose={() => setCollectionTargetVideo(null)}
+        collections={collections}
+        onToggleVideoInCollection={handleToggleVideoInCollection}
+        onCreateCollection={handleCreateCollection}
+      />
+
+      {toastText && <div className="toast-banner">{toastText}</div>}
+    </div>
+  );
+}
