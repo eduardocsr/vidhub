@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sun, Moon, Settings, Timer, Film, Headphones, Clapperboard, Mic, X } from 'lucide-react';
+import { Sun, Moon, Settings, Timer, Film, Headphones, Clapperboard, Mic, X, Bike } from 'lucide-react';
 
 export default function Header({
   theme,
@@ -12,9 +12,12 @@ export default function Header({
   appExperience = 'video',
   onChangeExperience,
   handsFreeActive = false,
+  voiceCapturing = false,
+  voiceContinuousActive = false,
   handsFreeListening = false,
   handsFreeLastHeard = '',
   onToggleHandsFree,
+  onOpenMotoMode,
 }) {
   const isOnline = health?.status === 'ok';
   const isTailscale = /100\.\d+\.\d+\.\d+/.test(serverUrl || '');
@@ -143,19 +146,35 @@ export default function Header({
         <div className="voice-live-bar">
           <div className="voice-live-bar-inner">
             <span
-              className={`voice-status-pill-dot ${handsFreeListening ? 'listening' : ''}`}
+              className={`voice-status-pill-dot ${handsFreeListening || voiceContinuousActive ? 'listening' : ''}`}
               aria-hidden="true"
             />
             <span className="voice-live-text">
-              {handsFreeLastHeard
-                ? `Escuchando: “${handsFreeLastHeard}”`
-                : 'Escuchando... Di una canción, "pausa", "reproduce" o "siguiente"'}
+              {voiceCapturing
+                ? handsFreeLastHeard
+                  ? `Escuchando: “${handsFreeLastHeard}”`
+                  : 'Escuchando... Di una canción, "pausa", "reproduce" o "siguiente"'
+                : voiceContinuousActive
+                  ? handsFreeLastHeard
+                    ? `Último comando: “${handsFreeLastHeard}”`
+                    : 'Modo Moto activo · Di "VidHub..." o "habilitar sonido"'
+                  : 'Escuchando...'}
             </span>
+            {onOpenMotoMode && (
+              <button
+                onClick={onOpenMotoMode}
+                className="voice-live-moto-btn"
+                title="Abrir pantalla Modo Moto XXL"
+              >
+                <Bike size={12} />
+                <span>Moto</span>
+              </button>
+            )}
             <button
               onClick={onToggleHandsFree}
               className="voice-live-close"
-              aria-label="Desactivar Manos Libres"
-              title="Apagar micrófono"
+              aria-label="Cancelar escucha de voz"
+              title="Cancelar"
             >
               <X size={13} />
             </button>

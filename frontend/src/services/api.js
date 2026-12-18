@@ -1,10 +1,31 @@
 const STORAGE_KEY = 'vidhub_server_url';
 
+export function isNativeCapacitorApp() {
+  return Boolean(
+    typeof window !== 'undefined' &&
+      window.Capacitor &&
+      typeof window.Capacitor.isNativePlatform === 'function' &&
+      window.Capacitor.isNativePlatform()
+  );
+}
+
+export function hasSavedServerUrl() {
+  try {
+    return Boolean(localStorage.getItem(STORAGE_KEY));
+  } catch {
+    return false;
+  }
+}
+
 export function getDefaultServerUrl() {
   const saved = localStorage.getItem(STORAGE_KEY);
   if (saved) return saved.replace(/\/+$/, '');
 
   if (typeof window !== 'undefined') {
+    // Dentro del APK nativo (Capacitor), el origen es http://localhost (sin backend en puerto 80)
+    if (isNativeCapacitorApp()) {
+      return 'http://localhost:3001';
+    }
     // En desarrollo con Vite (5173 / 4173), apuntar al backend en el puerto 3001 del mismo host
     if (window.location.port === '5173' || window.location.port === '4173') {
       return `http://${window.location.hostname}:3001`;

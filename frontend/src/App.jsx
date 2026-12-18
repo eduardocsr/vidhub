@@ -12,7 +12,15 @@ const ChannelsView = lazy(() => import('./components/ChannelsView'));
 const LibraryView = lazy(() => import('./components/LibraryView'));
 const SettingsSheet = lazy(() => import('./components/SettingsSheet'));
 const CinemaView = lazy(() => import('./components/CinemaView'));
-import { api, getDefaultServerUrl, setServerUrl, fetchSponsorSegments } from './services/api';
+const MotoModeOverlay = lazy(() => import('./components/MotoModeOverlay'));
+import {
+  api,
+  getDefaultServerUrl,
+  setServerUrl,
+  fetchSponsorSegments,
+  isNativeCapacitorApp,
+  hasSavedServerUrl,
+} from './services/api';
 import { useHandsFreeVoice } from './hooks/useHandsFreeVoice';
 import {
   listOfflineMedia,
@@ -118,6 +126,8 @@ export default function App() {
   const [selectedChannel, setSelectedChannel] = useState(null);
   const [quickSearchSeed, setQuickSearchSeed] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [motoModeOpen, setMotoModeOpen] = useState(false);
+  const [playerIsPlaying, setPlayerIsPlaying] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [collectionTargetVideo, setCollectionTargetVideo] = useState(null);
 
@@ -286,6 +296,15 @@ export default function App() {
     const interval = setInterval(() => checkBackendHealth(serverUrl), 30000);
     return () => clearInterval(interval);
   }, [checkBackendHealth, serverUrl]);
+
+  // En el primer arranque del APK nativo sin URL guardada, abrir Ajustes para ingresar la IP Tailscale del Xiaomi
+  useEffect(() => {
+    if (isNativeCapacitorApp() && !hasSavedServerUrl()) {
+      setSettingsOpen(true);
+      showToast('Ingresa la URL Tailscale de tu Xiaomi (ej. http://100.x.x.x:3001)');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Registrar cada búsqueda real del usuario para adaptar Inicio ("Para ti") con recomendaciones relacionadas
   const handleRecordSearch = useCallback((term) => {
@@ -741,10 +760,15 @@ export default function App() {
   };
 
   const {
+    nativeVoiceSupported,
+    voiceCapturing,
+    voiceContinuousActive,
+    voiceModelLoading,
     handsFreeActive,
     handsFreeListening,
     handsFreeLastHeard,
     toggleHandsFree,
+    toggleContinuousMode,
   } = useHandsFreeVoice({
     onCommand: handleVoiceCommand,
     onSessionEnd: ({ executed }) => {
@@ -1316,9 +1340,12 @@ export default function App() {
         appExperience={appExperience}
         onChangeExperience={(exp) => handleSelectExperience(exp, true)}
         handsFreeActive={handsFreeActive}
+        voiceCapturing={voiceCapturing}
+        voiceContinuousActive={voiceContinuousActive}
         handsFreeListening={handsFreeListening}
         handsFreeLastHeard={handsFreeLastHeard}
         onToggleHandsFree={toggleHandsFree}
+        onOpenMotoMode={() => setMotoModeOpen(true)}
       />
 
       <main className="page-body">
@@ -1422,8 +1449,10 @@ export default function App() {
           hasPrev={hasPrevInQueue}
           pauseSignal={pauseSignal}
           playSignal={playSignal}
-          voiceDucking={handsFreeActive}
+          voiceDucking={voiceCapturing}
           voiceRestoreSignal={voiceRestoreSignal}
+          onPlayingChange={setPlayerIsPlaying}
+          onOpenMotoMode={() => setMotoModeOpen(true)}
           showToast={showToast}
         />
 
@@ -1656,6 +1685,9 @@ export default function App() {
             onSelectSleepMinutes={handleSelectSleepMinutes}
             pinCode={pinCode}
             askModeOnStart={askModeOnStart}
+            onOpenMotoMode={() => setMotoModeOpen(true)}
+            voiceContinuousActive={voiceContinuousActive}
+            nativeVoiceSupported={nativeVoiceSupported}
             onToggleAskModeOnStart={() => {
               setAskModeOnStart((v) => {
                 const next = !v;
@@ -1703,6 +1735,36 @@ export default function App() {
         onAddToQueue={handleAddToQueue}
         isInQueue={Boolean(collectionTargetVideo && userQueue.some((i) => i.id === collectionTargetVideo.id))}
       />
+
+      {/* Modo Moto XXL (Botones gigantes para guantes + Voz continua offline) */}
+      {motoModeOpen && (
+        <Suspense fallback={null}>
+          <MotoModeOverlay
+            open={motoModeOpen}
+            onClose={() => setMotoModeOpen(false)}
+            currentVideo={currentVideoData}
+            isPlaying={playerIsPlaying}
+            hasPrev={hasPrevInQueue}
+            hasNext={hasNextInQueue}
+            onTogglePlayPause={() => {
+              if (playerIsPlaying) {
+                setPauseSignal((n) => n + 1);
+              } else {
+                setPlaySignal((n) => n + 1);
+              }
+            }}
+            onPlayPrev={handlePlayPrev}
+            onPlayNext={handlePlayNext}
+            nativeVoiceSupported={nativeVoiceSupported}
+            voiceCapturing={voiceCapturing}
+            voiceContinuousActive={voiceContinuousActive}
+            voiceModelLoading={voiceModelLoading}
+            voiceLiveTranscript={handsFreeLastHeard}
+            onTapSpeak={toggleHandsFree}
+            onToggleContinuous={toggleContinuousMode}
+          />
+        </Suspense>
+      )}
 
       {toastText && <div className="toast-banner">{toastText}</div>}
     </div>

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { nativeVoice, isNativeVoiceAvailable } from '../services/nativeVoice';
 
 const MAX_LISTEN_MS = 9000;
 const AUDIO_FOCUS_RELEASE_DELAY_MS = 220;
 
 const WAKE_WORD_REGEX =
-  /(?:^|\s)(?:(?:oye|ok)\s+)?(?:vid\s*hub|vidhap|vidhab|vid\s*app|vidap|bit\s*hub|bithub|beat\s*hub|big\s*hub|bid\s*hub|bidhub|vidja)\b\s*(.*)$/i;
+  /(?:^|\s)(?:(?:oye|ok)\s+)?(?:vid\s*hub|vidhap|vidhab|vid\s*app|vidap|bit\s*hub|bithub|beat\s*hub|big\s*hub|bid\s*hub|bidhub|vidja|habilitar\s+sonido|activar\s+sonido|activar\s+voz|habilitar\s+voz)\b\s*(.*)$/i;
 
 const ACTION_VERBS_REGEX =
   /^(?:ponme|pon|poner|reproduce|reproducir|busca|buscar|escuchar|quiero\s+escuchar|quiero\s+oir|oir)\s+(.+)$/i;
@@ -56,10 +57,10 @@ function matchControlCommand(normPhrase, rawTranscript) {
 }
 
 /**
- * Parsea la frase capturada al tocar el micrófono:
- * - Si empieza/contiene "VidHub ...", limpia el prefijo.
- * - Detecta controles: pausa, reproduce/continuar/play, siguiente, anterior.
- * - Detecta búsqueda con verbo ("pon ...", "busca ...", "reproduce ...") O directamente el nombre de la canción/artista.
+ * Parsea la frase capturada por voz (tanto en APK nativo Vosk como en Web Speech API):
+ * - Acepta palabra clave "VidHub ..." / "habilitar sonido ..."
+ * - Detecta controles: pausa, reproduce/continuar/play, siguiente, anterior
+ * - Detecta búsqueda con verbo ("pon ...", "busca ...", "reproduce ...") o nombre directo de canción/artista.
  */
 export function parseHandsFreeCommand(rawTranscript = '') {
   const cleanOriginal = String(rawTranscript || '').trim();
@@ -71,7 +72,6 @@ export function parseHandsFreeCommand(rawTranscript = '') {
   let workingNorm = norm;
   let workingOriginal = cleanOriginal;
 
-  // 1. Si dijo "VidHub ...", usar todo lo que sigue después
   const wakeMatch = WAKE_WORD_REGEX.exec(norm);
   if (wakeMatch) {
     const afterWakeNorm = String(wakeMatch[1] || '').trim();
@@ -91,11 +91,9 @@ export function parseHandsFreeCommand(rawTranscript = '') {
     workingOriginal = sliceAfterWords(cleanOriginal, wordsBefore) || afterWakeNorm;
   }
 
-  // 2. Comandos de control exactos
   const control = matchControlCommand(workingNorm, cleanOriginal);
   if (control) return control;
 
-  // 3. Quitar verbos iniciales ("pon ", "reproduce ", "busca ", etc.) si los usó
   const verbMatch = ACTION_VERBS_REGEX.exec(workingNorm);
   if (verbMatch) {
     const verbWords = workingNorm
@@ -110,7 +108,6 @@ export function parseHandsFreeCommand(rawTranscript = '') {
     return null;
   }
 
-  // 4. Nombre directo de canción o artista (ya que el usuario tocó el micrófono para pedir algo)
   if (workingOriginal.length >= 2) {
     return { type: 'playQuery', query: workingOriginal, raw: cleanOriginal };
   }
@@ -119,14 +116,19 @@ export function parseHandsFreeCommand(rawTranscript = '') {
 }
 
 /**
- * Hook de Control por Voz inteligente (un toque para hablar):
- * - Baja el volumen mientras escucha (evita que la música tape tu voz).
- * - Muestra transcripción en vivo (`interimResults = true`) para feedback inmediato.
- * - Cierra por completo `SpeechRecognition` ANTES de ejecutar el comando, evitando que Android AudioFocus
- *   vuelva a pausar la reproducción en bucle.
+ * Hook unificado de Control por Voz:
+ * - En APK nativo (Capacitor Android + Vosk offline):
+ *   - Soporta escucha continua real 24/7 (`continuousActive`) sin robar AudioFocus ni pausar la música.
+ *   - Al detectar "VidHub" / "habilitar sonido" o tocar el botón, atenúa el volumen (`voiceDucking`) y captura tu comando.
+ * - En navegador Web / PWA:
+ *   - Funciona como "1 toque para hablar" con atenuación automática al 8% y cierre limpio de AudioFocus.
  */
 export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
-  const [active, setActive] = useState(false);
+  const nativeSupported = isNativeVoiceAvailable();
+
+  const [capturing, setCapturing] = useState(false);
+  const [continuousActive, setContinuousActive] = useState(false);
+  const [modelLoading, setModelLoading] = useState(false);
   const [listening, setListening] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState('');
 
@@ -137,6 +139,7 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
   const latestTranscriptRef = useRef('');
   const commandDispatchedRef = useRef(false);
   const sessionOpenRef = useRef(false);
+  const continuousRef = useRef(false);
 
   const onCommandRef = useRef(onCommand);
   const onSessionEndRef = useRef(onSessionEnd);
@@ -145,6 +148,138 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
   onCommandRef.current = onCommand;
   onSessionEndRef.current = onSessionEnd;
   showToastRef.current = showToast;
+
+  const scheduleClearFeedback = useCallback((ms = 3200) => {
+    if (feedbackClearTimerRef.current) clearTimeout(feedbackClearTimerRef.current);
+    feedbackClearTimerRef.current = setTimeout(() => setLiveTranscript(''), ms);
+  }, []);
+
+  // Suscripción a eventos del servicio nativo Vosk (solo dentro del APK Android)
+  useEffect(() => {
+    if (!nativeSupported) return undefined;
+    let handle = null;
+    let mounted = true;
+
+    nativeVoice
+      .getStatus()
+      .then((status) => {
+        if (!mounted || !status) return;
+        continuousRef.current = Boolean(status.continuous);
+        setContinuousActive(Boolean(status.continuous));
+        setCapturing(Boolean(status.capturing));
+        setListening(Boolean(status.continuous || status.capturing));
+      })
+      .catch(() => {});
+
+    nativeVoice
+      .addListener((ev) => {
+        if (!mounted || !ev) return;
+        const { type, text, continuous, capturing: isCap } = ev;
+
+        if (typeof continuous === 'boolean') {
+          continuousRef.current = continuous;
+          setContinuousActive(continuous);
+        }
+
+        if (type === 'state') {
+          if (text === 'loadingModel') {
+            setModelLoading(true);
+            setLiveTranscript('Preparando voz offline...');
+          } else if (text === 'listening' || text === 'continuous') {
+            setModelLoading(false);
+            setListening(true);
+            setCapturing(Boolean(isCap));
+            if (!isCap) setLiveTranscript('');
+          } else if (text === 'capturing') {
+            setModelLoading(false);
+            setListening(true);
+            setCapturing(true);
+          } else if (text === 'stopped') {
+            setModelLoading(false);
+            setListening(false);
+            setCapturing(false);
+            setContinuousActive(false);
+            continuousRef.current = false;
+            setLiveTranscript('');
+          }
+          return;
+        }
+
+        if (type === 'wakeDetected') {
+          setModelLoading(false);
+          setListening(true);
+          setCapturing(true);
+          setLiveTranscript('');
+          return;
+        }
+
+        if (type === 'partial') {
+          setCapturing(true);
+          setLiveTranscript(String(text || '').trim());
+          return;
+        }
+
+        if (type === 'captureEnded') {
+          setCapturing(false);
+          setLiveTranscript('');
+          if (onSessionEndRef.current) {
+            onSessionEndRef.current({ executed: false, command: null });
+          }
+          return;
+        }
+
+        if (type === 'command') {
+          setCapturing(false);
+          const parsed = parseHandsFreeCommand(text);
+          if (parsed) {
+            const label =
+              parsed.type === 'playQuery'
+                ? parsed.query
+                : parsed.type === 'pause'
+                  ? 'Pausa'
+                  : parsed.type === 'play'
+                    ? 'Reproducir'
+                    : parsed.type === 'next'
+                      ? 'Siguiente'
+                      : 'Anterior';
+            setLiveTranscript(label);
+            scheduleClearFeedback(3200);
+            if (onSessionEndRef.current) {
+              onSessionEndRef.current({ executed: true, command: parsed });
+            }
+            if (onCommandRef.current) {
+              onCommandRef.current(parsed);
+            }
+          } else {
+            setLiveTranscript('');
+            if (onSessionEndRef.current) {
+              onSessionEndRef.current({ executed: false, command: null });
+            }
+          }
+          return;
+        }
+
+        if (type === 'error') {
+          setModelLoading(false);
+          setCapturing(false);
+          setListening(false);
+          if (showToastRef.current && text) {
+            showToastRef.current(text);
+          }
+        }
+      })
+      .then((h) => {
+        handle = h;
+      })
+      .catch(() => {});
+
+    return () => {
+      mounted = false;
+      if (handle && typeof handle.remove === 'function') {
+        handle.remove();
+      }
+    };
+  }, [nativeSupported, scheduleClearFeedback]);
 
   const clearTimers = useCallback(() => {
     if (listenTimeoutRef.current) {
@@ -161,7 +296,7 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
     }
   }, []);
 
-  const destroyRecognition = useCallback(() => {
+  const destroyWebRecognition = useCallback(() => {
     const rec = recognitionRef.current;
     recognitionRef.current = null;
     if (rec) {
@@ -179,16 +314,16 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
     }
   }, []);
 
-  const finishSession = useCallback(
+  const finishWebSession = useCallback(
     ({ executedCommand = null, toastMessage = null } = {}) => {
       if (listenTimeoutRef.current) {
         clearTimeout(listenTimeoutRef.current);
         listenTimeoutRef.current = null;
       }
       sessionOpenRef.current = false;
-      destroyRecognition();
+      destroyWebRecognition();
       setListening(false);
-      setActive(false);
+      setCapturing(false);
 
       if (toastMessage && showToastRef.current) {
         showToastRef.current(toastMessage);
@@ -206,10 +341,8 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
                   ? 'Siguiente'
                   : 'Anterior';
         setLiveTranscript(label);
-        if (feedbackClearTimerRef.current) clearTimeout(feedbackClearTimerRef.current);
-        feedbackClearTimerRef.current = setTimeout(() => setLiveTranscript(''), 3000);
+        scheduleClearFeedback(3000);
 
-        // Esperar ~220ms tras cerrar el micrófono para que Android libere AudioFocus antes de reproducir
         if (execDelayTimerRef.current) clearTimeout(execDelayTimerRef.current);
         execDelayTimerRef.current = setTimeout(() => {
           execDelayTimerRef.current = null;
@@ -231,12 +364,73 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
         }, AUDIO_FOCUS_RELEASE_DELAY_MS);
       }
     },
-    [destroyRecognition]
+    [destroyWebRecognition, scheduleClearFeedback]
   );
 
-  const toggleHandsFree = useCallback(() => {
+  // Activar/desactivar escucha continua 24/7 (nativa en APK Android)
+  const toggleContinuousMode = useCallback(async () => {
+    if (!nativeSupported) {
+      if (showToastRef.current) {
+        showToastRef.current('La escucha continua sin pausar música funciona en VidHub APK. En web usa el botón Hablar.');
+      }
+      return;
+    }
+
+    try {
+      if (continuousRef.current) {
+        await nativeVoice.stopContinuous();
+        continuousRef.current = false;
+        setContinuousActive(false);
+        setCapturing(false);
+        setListening(false);
+        setLiveTranscript('');
+        if (showToastRef.current) showToastRef.current('Escucha continua desactivada');
+      } else {
+        setModelLoading(true);
+        await nativeVoice.startContinuous();
+        continuousRef.current = true;
+        setContinuousActive(true);
+        if (showToastRef.current) {
+          showToastRef.current('Modo Moto activo · Di "VidHub..." o "habilitar sonido"');
+        }
+      }
+    } catch (err) {
+      setModelLoading(false);
+      if (showToastRef.current) {
+        showToastRef.current(err?.message || 'No se pudo activar el micrófono nativo.');
+      }
+    }
+  }, [nativeSupported]);
+
+  // Botón principal de micrófono: 1 toque para hablar (nativo Vosk en APK o Web Speech API en Chrome)
+  const toggleHandsFree = useCallback(async () => {
+    if (nativeSupported) {
+      try {
+        if (capturing) {
+          if (!continuousRef.current) {
+            await nativeVoice.stopContinuous();
+          }
+          setCapturing(false);
+          setLiveTranscript('');
+          if (onSessionEndRef.current) {
+            onSessionEndRef.current({ executed: false, command: null });
+          }
+          return;
+        }
+        setCapturing(true);
+        setLiveTranscript('');
+        await nativeVoice.captureOnce();
+      } catch (err) {
+        setCapturing(false);
+        if (showToastRef.current) {
+          showToastRef.current(err?.message || 'Permiso de micrófono requerido.');
+        }
+      }
+      return;
+    }
+
     if (sessionOpenRef.current) {
-      finishSession({ executedCommand: null });
+      finishWebSession({ executedCommand: null });
       return;
     }
 
@@ -247,7 +441,7 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
 
     if (!isSecure) {
       if (showToastRef.current) {
-        showToastRef.current('El control por voz requiere HTTPS (o localhost) para usar el micrófono.');
+        showToastRef.current('El control por voz en navegador requiere HTTPS (en el APK funciona directo por Tailscale).');
       }
       return;
     }
@@ -256,17 +450,17 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
       typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
     if (!SpeechRec) {
       if (showToastRef.current) {
-        showToastRef.current('Tu navegador no soporta reconocimiento de voz (usa Chrome en HTTPS).');
+        showToastRef.current('Tu navegador no soporta reconocimiento de voz (usa Chrome o el APK de VidHub).');
       }
       return;
     }
 
     clearTimers();
-    destroyRecognition();
+    destroyWebRecognition();
     latestTranscriptRef.current = '';
     commandDispatchedRef.current = false;
     sessionOpenRef.current = true;
-    setActive(true);
+    setCapturing(true);
     setLiveTranscript('');
 
     try {
@@ -304,11 +498,11 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
           commandDispatchedRef.current = true;
           const parsed = parseHandsFreeCommand(clean);
           if (parsed) {
-            finishSession({ executedCommand: parsed });
+            finishWebSession({ executedCommand: parsed });
           } else {
-            finishSession({
+            finishWebSession({
               executedCommand: null,
-              toastMessage: 'No entendí el comando. Intenta decir el nombre de la canción o "pausa".',
+              toastMessage: 'No entendí el comando. Di el nombre de la canción o "pausa".',
             });
           }
         }
@@ -319,15 +513,15 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
         const code = event?.error;
         if (code === 'not-allowed' || code === 'service-not-allowed') {
           commandDispatchedRef.current = true;
-          finishSession({
+          finishWebSession({
             executedCommand: null,
-            toastMessage: 'Permiso de micrófono denegado. Permite el micrófono en Chrome (HTTPS).',
+            toastMessage: 'Permiso de micrófono denegado.',
           });
           return;
         }
         if (code === 'audio-capture') {
           commandDispatchedRef.current = true;
-          finishSession({
+          finishWebSession({
             executedCommand: null,
             toastMessage: 'No se detectó micrófono disponible.',
           });
@@ -335,7 +529,7 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
         }
         if (code === 'no-speech') {
           commandDispatchedRef.current = true;
-          finishSession({
+          finishWebSession({
             executedCommand: null,
             toastMessage: 'No se detectó voz. Toca el micrófono y habla cerca.',
           });
@@ -343,7 +537,7 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
         }
         if (code !== 'aborted') {
           commandDispatchedRef.current = true;
-          finishSession({
+          finishWebSession({
             executedCommand: null,
             toastMessage: 'Error del micrófono. Intenta de nuevo.',
           });
@@ -352,17 +546,16 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
 
       rec.onend = () => {
         if (!sessionOpenRef.current || commandDispatchedRef.current) return;
-        // Si Android cerró la sesión justo después de capturar texto provisional, ejecutar ese texto
         const fallbackText = latestTranscriptRef.current.trim();
         commandDispatchedRef.current = true;
         if (fallbackText) {
           const parsed = parseHandsFreeCommand(fallbackText);
           if (parsed) {
-            finishSession({ executedCommand: parsed });
+            finishWebSession({ executedCommand: parsed });
             return;
           }
         }
-        finishSession({ executedCommand: null });
+        finishWebSession({ executedCommand: null });
       };
 
       listenTimeoutRef.current = setTimeout(() => {
@@ -370,7 +563,7 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
         const fallbackText = latestTranscriptRef.current.trim();
         commandDispatchedRef.current = true;
         const parsed = fallbackText ? parseHandsFreeCommand(fallbackText) : null;
-        finishSession({
+        finishWebSession({
           executedCommand: parsed,
           toastMessage: parsed ? null : 'Tiempo de escucha terminado.',
         });
@@ -378,25 +571,30 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
 
       rec.start();
     } catch {
-      finishSession({
+      finishWebSession({
         executedCommand: null,
-        toastMessage: 'No se pudo iniciar el micrófono. Verifica que estés en HTTPS.',
+        toastMessage: 'No se pudo iniciar el micrófono.',
       });
     }
-  }, [clearTimers, destroyRecognition, finishSession]);
+  }, [nativeSupported, capturing, clearTimers, destroyWebRecognition, finishWebSession]);
 
   useEffect(() => {
     return () => {
       sessionOpenRef.current = false;
       clearTimers();
-      destroyRecognition();
+      destroyWebRecognition();
     };
-  }, [clearTimers, destroyRecognition]);
+  }, [clearTimers, destroyWebRecognition]);
 
   return {
-    handsFreeActive: active,
+    nativeVoiceSupported: nativeSupported,
+    voiceCapturing: capturing,
+    voiceContinuousActive: continuousActive,
+    voiceModelLoading: modelLoading,
+    handsFreeActive: capturing || continuousActive,
     handsFreeListening: listening,
     handsFreeLastHeard: liveTranscript,
     toggleHandsFree,
+    toggleContinuousMode,
   };
 }

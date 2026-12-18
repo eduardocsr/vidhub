@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { RefreshCw, Trash2, Lock } from 'lucide-react';
+import { RefreshCw, Trash2, Lock, Bike } from 'lucide-react';
 
 function formatUptime(sec) {
   if (!sec || sec < 60) return `${sec || 0}s`;
@@ -34,6 +34,9 @@ export default function SettingsSheet({
   onSavePinCode,
   askModeOnStart,
   onToggleAskModeOnStart,
+  onOpenMotoMode,
+  voiceContinuousActive = false,
+  nativeVoiceSupported = false,
 }) {
   const [urlDraft, setUrlDraft] = useState(serverUrl);
   const [pinDraft, setPinDraft] = useState('');
@@ -190,6 +193,45 @@ export default function SettingsSheet({
             </button>
           </div>
         </div>
+
+        {/* Modo Moto XXL + Voz Continua */}
+        {onOpenMotoMode && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              paddingBottom: 18,
+              marginBottom: 18,
+              borderBottom: '1px solid var(--border-subtle)',
+            }}
+          >
+            <div>
+              <div style={{ fontSize: '0.93rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Bike size={16} style={{ color: 'var(--accent)' }} />
+                <span>Modo Moto (Botones XXL + Voz)</span>
+              </div>
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2 }}>
+                {nativeVoiceSupported
+                  ? voiceContinuousActive
+                    ? 'Voz offline 24/7 activa · Pantalla despierta para guantes'
+                    : 'Botones gigantes y voz offline sin pausar la música'
+                  : 'Pantalla de alto contraste y botones gigantes para guantes'}
+              </div>
+            </div>
+            <button
+              onClick={() => {
+                onClose();
+                onOpenMotoMode();
+              }}
+              className="btn-primary"
+              style={{ flexShrink: 0 }}
+            >
+              Abrir
+            </button>
+          </div>
+        )}
 
         {/* Preguntar modo al iniciar (Video / Música) */}
         <div

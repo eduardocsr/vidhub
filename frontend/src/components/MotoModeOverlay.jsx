@@ -1,0 +1,222 @@
+import React, { useEffect, useRef } from 'react';
+import { Mic, Play, Pause, SkipBack, SkipForward, X, Radio, Bike } from 'lucide-react';
+
+/**
+ * Modo Moto XXL: interfaz de alto contraste con botones gigantes diseñada para
+ * manejar con guantes y mantener la pantalla despierta (Screen Wake Lock).
+ */
+export default function MotoModeOverlay({
+  open,
+  onClose,
+  currentVideo,
+  isPlaying,
+  hasPrev,
+  hasNext,
+  onTogglePlayPause,
+  onPlayPrev,
+  onPlayNext,
+  nativeVoiceSupported,
+  voiceCapturing,
+  voiceContinuousActive,
+  voiceModelLoading,
+  voiceLiveTranscript,
+  onTapSpeak,
+  onToggleContinuous,
+}) {
+  const wakeLockRef = useRef(null);
+
+  // Mantener pantalla encendida mientras el Modo Moto está abierto
+  useEffect(() => {
+    if (!open) return undefined;
+    let released = false;
+
+    const acquire = async () => {
+      try {
+        if ('wakeLock' in navigator && navigator.wakeLock?.request) {
+          const lock = await navigator.wakeLock.request('screen');
+          if (released) {
+            lock.release().catch(() => {});
+          } else {
+            wakeLockRef.current = lock;
+          }
+        }
+      } catch {
+        // Ignorar si el dispositivo restringe WakeLock
+      }
+    };
+
+    acquire();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && !released) {
+        acquire();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      released = true;
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (wakeLockRef.current) {
+        wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+  }, [open]);
+
+  if (!open) return null;
+
+  const effectivelyPlaying = Boolean(currentVideo?.id && isPlaying);
+
+  return (
+    <div className="moto-overlay" role="dialog" aria-modal="true" aria-label="Modo Moto">
+      <div className="moto-header">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span className="moto-badge">
+            <Bike size={16} />
+            <span>MODO MOTO</span>
+          </span>
+          {voiceContinuousActive && (
+            <span className="moto-live-chip">
+              <span className="voice-status-pill-dot listening" />
+              <span>Voz 24/7</span>
+            </span>
+          )}
+        </div>
+        <button
+          onClick={onClose}
+          className="moto-close-btn"
+          aria-label="Salir de Modo Moto"
+          title="Salir de Modo Moto"
+        >
+          <X size={24} />
+        </button>
+      </div>
+
+      {/* Tarjeta de canción actual */}
+      <div className="moto-track-card">
+        {currentVideo?.thumbnail ? (
+          <img src={currentVideo.thumbnail} alt="" className="moto-thumb" />
+        ) : (
+          <div className="moto-thumb moto-thumb-placeholder">VH</div>
+        )}
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div className="moto-track-title">
+            {currentVideo?.title || 'Sin reproducción activa'}
+          </div>
+          <div className="moto-track-sub">
+            {currentVideo?.channel || 'Pide una canción con el botón rojo'}
+          </div>
+        </div>
+      </div>
+
+      {/* Feedback de voz en vivo */}
+      <div className={`moto-transcript-box ${voiceCapturing ? 'capturing' : ''}`}>
+        <span
+          className={`voice-status-pill-dot ${voiceCapturing || voiceContinuousActive ? 'listening' : ''}`}
+          style={{ opacity: voiceCapturing || voiceContinuousActive ? 1 : 0.35 }}
+        />
+        <span className="moto-transcript-text">
+          {voiceModelLoading
+            ? 'Cargando motor de voz offline en español...'
+            : voiceCapturing
+              ? voiceLiveTranscript
+                ? `Escuchando: “${voiceLiveTranscript}”`
+                : 'Habla ahora: di una canción, "pausa" o "siguiente"...'
+              : voiceContinuousActive
+                ? voiceLiveTranscript
+                  ? `Último comando: “${voiceLiveTranscript}”`
+                  : 'Escuchando en segundo plano · Di "VidHub..." o "habilitar sonido"'
+                : 'Toca el botón gigante para hablar (baja la música automáticamente)'}
+        </span>
+      </div>
+
+      {/* Botón gigante para guantes: HABLAR */}
+      <button
+        onClick={onTapSpeak}
+        className={`moto-speak-btn ${voiceCapturing ? 'active' : ''}`}
+      >
+        <Mic size={40} />
+        <span>{voiceCapturing ? 'ESCUCHANDO...' : 'TOCAR PARA HABLAR'}</span>
+        <small>
+          {voiceCapturing
+            ? 'Música atenuada al 8% · Toca para cancelar'
+            : 'Di cualquier canción, "pausa", "reproduce" o "siguiente"'}
+        </small>
+      </button>
+
+      {/* Interruptor de escucha continua 24/7 (toda la tarjeta es tocable con guantes) */}
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={onToggleContinuous}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onToggleContinuous();
+          }
+        }}
+        className="moto-continuous-card"
+        style={{ cursor: 'pointer' }}
+        aria-label="Activar o desactivar escucha continua"
+        aria-pressed={voiceContinuousActive}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+          <Radio size={20} style={{ color: voiceContinuousActive ? 'var(--success)' : 'var(--text-secondary)', flexShrink: 0 }} />
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: '0.95rem', fontWeight: 800 }}>
+              Escucha continua (&quot;VidHub&quot; / &quot;Habilitar sonido&quot;)
+            </div>
+            <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', marginTop: 2 }}>
+              {nativeVoiceSupported
+                ? 'Voz offline sin pausar la música ni bajar calidad Bluetooth A2DP'
+                : 'Disponible en VidHub.apk (en Chrome usa el botón gigante de arriba)'}
+            </div>
+          </div>
+        </div>
+        <span
+          className={`ios-switch ${voiceContinuousActive ? 'on' : ''}`}
+          aria-hidden="true"
+          style={{ flexShrink: 0 }}
+        >
+          <span className="ios-switch-knob" />
+        </span>
+      </div>
+
+      {/* Controles XXL de reproducción para guantes */}
+      <div className="moto-controls-grid">
+        <button
+          onClick={onPlayPrev}
+          disabled={!hasPrev}
+          className="moto-ctrl-btn"
+          style={{ opacity: hasPrev ? 1 : 0.35 }}
+          aria-label="Anterior"
+        >
+          <SkipBack size={34} />
+          <span>Anterior</span>
+        </button>
+
+        <button
+          onClick={onTogglePlayPause}
+          disabled={!currentVideo?.id}
+          className={`moto-ctrl-btn ${currentVideo?.id ? 'primary' : ''}`}
+          style={{ opacity: currentVideo?.id ? 1 : 0.35 }}
+          aria-label={effectivelyPlaying ? 'Pausar' : 'Reproducir'}
+        >
+          {effectivelyPlaying ? <Pause size={38} /> : <Play size={38} fill="currentColor" />}
+          <span>{effectivelyPlaying ? 'Pausa' : 'Play'}</span>
+        </button>
+
+        <button
+          onClick={onPlayNext}
+          disabled={!hasNext}
+          className="moto-ctrl-btn"
+          style={{ opacity: hasNext ? 1 : 0.35 }}
+          aria-label="Siguiente"
+        >
+          <SkipForward size={34} />
+          <span>Siguiente</span>
+        </button>
+      </div>
+    </div>
+  );
+}

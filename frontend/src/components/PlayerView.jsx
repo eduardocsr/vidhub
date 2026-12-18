@@ -27,6 +27,7 @@ import {
   Sparkles,
   FileText,
   RefreshCw,
+  Bike,
 } from 'lucide-react';
 import { formatDuration, formatCompactCount, getChannelKey } from '../utils/format';
 import { api, fetchSyncedLyrics } from '../services/api';
@@ -85,6 +86,8 @@ export default function PlayerView({
   playSignal,
   voiceDucking = false,
   voiceRestoreSignal = 0,
+  onPlayingChange,
+  onOpenMotoMode,
   showToast,
 }) {
   const videoRef = useRef(null);
@@ -241,7 +244,8 @@ export default function PlayerView({
   useEffect(() => {
     isPlayingRef.current = isPlaying;
     syncMediaSessionPlaybackState(videoData?.id ? (isPlaying ? 'playing' : 'paused') : 'none');
-  }, [isPlaying, videoData?.id]);
+    if (onPlayingChange) onPlayingChange(isPlaying);
+  }, [isPlaying, videoData?.id, onPlayingChange]);
 
   // Desbloquear <audio> en el primer toque del usuario para que Chrome Android permita reproducir en segundo plano al salir
   useEffect(() => {
@@ -1525,6 +1529,13 @@ export default function PlayerView({
                       <Heart size={15} fill={isFavorite ? 'currentColor' : 'none'} />
                       <span>{isFavorite ? 'En Favoritos' : 'Favorito'}</span>
                     </button>
+
+                    {onOpenMotoMode && (
+                      <button onClick={onOpenMotoMode} className="btn-outline" title="Abrir Modo Moto con botones XXL para guantes">
+                        <Bike size={15} />
+                        <span>Modo Moto</span>
+                      </button>
+                    )}
 
                     <button
                       onClick={() => setLyricsOpen((v) => !v)}
