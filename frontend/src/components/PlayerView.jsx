@@ -900,7 +900,7 @@ export default function PlayerView({
                 </div>
               )}
 
-              {/* Escenario de Audio en Segundo Plano + Ambient Glow */}
+              {/* Escenario de Música estilo YouTube Music / Apple Music + Ambient Glow */}
               {mode === 'audio' && videoData && (
                 <div className="ambient-stage-wrap">
                   {ambientGlow && videoData.thumbnail && (
@@ -910,81 +910,150 @@ export default function PlayerView({
                   )}
                   <div
                     style={{
-                      padding: 22,
-                      borderRadius: 22,
+                      padding: '26px 22px 22px',
+                      borderRadius: 26,
                       background: 'var(--bg-glass)',
-                      backdropFilter: 'blur(20px)',
-                      WebkitBackdropFilter: 'blur(20px)',
+                      backdropFilter: 'blur(24px)',
+                      WebkitBackdropFilter: 'blur(24px)',
                       border: '1px solid var(--border-strong)',
                       display: 'flex',
                       flexDirection: 'column',
-                      gap: 16,
+                      alignItems: 'center',
+                      gap: 18,
                     }}
                   >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '4px 12px',
+                        borderRadius: 999,
+                        fontSize: '0.73rem',
+                        fontWeight: 700,
+                        background: 'var(--success-soft)',
+                        color: 'var(--success)',
+                      }}
+                    >
+                      {buffering ? 'Cargando audio M4A...' : 'Modo Música · Sigue con pantalla apagada'}
+                    </span>
+
                     {videoData.thumbnail && (
                       <img
                         src={videoData.thumbnail}
                         alt={videoData.title}
                         style={{
-                          width: 88,
-                          height: 88,
-                          borderRadius: 18,
+                          width: 'min(220px, 62vw)',
+                          height: 'min(220px, 62vw)',
+                          borderRadius: 24,
                           objectFit: 'cover',
-                          flexShrink: 0,
-                          border: '1px solid var(--border-subtle)',
+                          boxShadow: '0 20px 44px -12px rgba(0, 0, 0, 0.65)',
+                          border: '1px solid var(--border-strong)',
                         }}
                       />
                     )}
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <span
+
+                    <div style={{ textAlign: 'center', width: '100%', minWidth: 0 }}>
+                      <div
                         style={{
-                          display: 'inline-block',
-                          padding: '3px 10px',
-                          borderRadius: 999,
-                          fontSize: '0.73rem',
-                          fontWeight: 700,
-                          background: 'var(--success-soft)',
-                          color: 'var(--success)',
-                          marginBottom: 8,
+                          fontSize: '1.08rem',
+                          fontWeight: 800,
+                          lineHeight: 1.35,
+                          display: '-webkit-box',
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: 'vertical',
+                          overflow: 'hidden',
                         }}
                       >
-                        Activo con pantalla bloqueada · M4A puro
-                      </span>
-                      <div style={{ fontSize: '0.96rem', fontWeight: 800, lineHeight: 1.35 }}>
                         {videoData.title}
                       </div>
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 4 }}>
+                      <div style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginTop: 4 }}>
                         {videoData.channel}
                       </div>
                     </div>
-                  </div>
 
-                  {/* Barra de progreso de audio interactiva */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                    <button
-                      onClick={togglePlayPause}
-                      className="dock-plus-btn"
-                      style={{ width: 42, height: 42, margin: 0 }}
-                    >
-                      {isPlaying ? <Pause size={18} /> : <Play size={18} />}
-                    </button>
-                    <input
-                      type="range"
-                      min={0}
-                      max={Math.max(1, Math.floor(duration || videoData.duration || 100))}
-                      value={Math.floor(currentTime)}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (audioRef.current) audioRef.current.currentTime = val;
-                        setCurrentTime(val);
-                      }}
-                      style={{ flex: 1, accentColor: 'var(--accent)' }}
-                    />
-                    <span className="tabular" style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
-                      {formatDuration(currentTime)} / {formatDuration(duration || videoData.duration)}
-                    </span>
-                  </div>
+                    {/* Barra de progreso táctil */}
+                    <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(1, Math.floor(duration || videoData.duration || 100))}
+                        value={Math.floor(seekingTime !== null ? seekingTime : currentTime)}
+                        onChange={(e) => setSeekingTime(Number(e.target.value))}
+                        onMouseUp={(e) => {
+                          seekToTime(Number(e.currentTarget.value));
+                          setSeekingTime(null);
+                        }}
+                        onTouchEnd={(e) => {
+                          seekToTime(Number(e.currentTarget.value));
+                          setSeekingTime(null);
+                        }}
+                        style={{ width: '100%', accentColor: 'var(--accent)', height: 22, cursor: 'pointer' }}
+                        aria-label="Progreso de canción"
+                      />
+                      <div
+                        className="tabular"
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          fontSize: '0.74rem',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        <span>{formatDuration(seekingTime !== null ? seekingTime : currentTime, { allowLive: false })}</span>
+                        <span>{formatDuration(duration || videoData.duration || 0, { allowLive: false })}</span>
+                      </div>
+                    </div>
+
+                    {/* Controles principales estilo Spotify / YouTube Music */}
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 18 }}>
+                      <button
+                        onClick={onToggleShuffle}
+                        className="icon-action-btn"
+                        style={{ color: shuffleEnabled ? 'var(--accent)' : 'var(--text-secondary)' }}
+                        title="Aleatorio"
+                      >
+                        <Shuffle size={19} />
+                      </button>
+                      <button
+                        onClick={onPlayPrev}
+                        disabled={!hasPrev}
+                        className="icon-action-btn"
+                        style={{ opacity: hasPrev ? 1 : 0.35 }}
+                        title="Anterior"
+                      >
+                        <SkipBack size={22} />
+                      </button>
+                      <button
+                        onClick={togglePlayPause}
+                        className="dock-plus-btn"
+                        style={{ width: 58, height: 58, margin: 0 }}
+                        aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
+                      >
+                        {isPlaying ? <Pause size={24} /> : <Play size={24} fill="#ffffff" />}
+                      </button>
+                      <button
+                        onClick={onPlayNext}
+                        disabled={!hasNext}
+                        className="icon-action-btn"
+                        style={{ opacity: hasNext ? 1 : 0.35 }}
+                        title="Siguiente"
+                      >
+                        <SkipForward size={22} />
+                      </button>
+                      <button
+                        onClick={() => {
+                          const order = ['off', 'all', 'one'];
+                          const next = order[(order.indexOf(repeatMode) + 1) % order.length];
+                          onSetRepeatMode(next);
+                        }}
+                        className="icon-action-btn"
+                        style={{ color: repeatMode !== 'off' ? 'var(--accent)' : 'var(--text-secondary)' }}
+                        title="Repetir"
+                      >
+                        {repeatMode === 'one' ? <Repeat1 size={19} /> : <Repeat size={19} />}
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}

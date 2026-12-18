@@ -32,6 +32,8 @@ export default function SettingsSheet({
   onSelectSleepMinutes,
   pinCode,
   onSavePinCode,
+  askModeOnStart,
+  onToggleAskModeOnStart,
 }) {
   const [urlDraft, setUrlDraft] = useState(serverUrl);
   const [pinDraft, setPinDraft] = useState('');
@@ -187,6 +189,33 @@ export default function SettingsSheet({
               <span>Caché</span>
             </button>
           </div>
+        </div>
+
+        {/* Preguntar modo al iniciar (Video / Música) */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            paddingBottom: 18,
+            marginBottom: 18,
+            borderBottom: '1px solid var(--border-subtle)',
+          }}
+        >
+          <div>
+            <div style={{ fontSize: '0.93rem', fontWeight: 700 }}>Preguntar modo al iniciar</div>
+            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2 }}>
+              Elegir entre VidHub Video o VidHub Music al abrir
+            </div>
+          </div>
+          <button
+            onClick={onToggleAskModeOnStart}
+            className={`ios-switch ${askModeOnStart ? 'on' : ''}`}
+            aria-pressed={askModeOnStart}
+          >
+            <span className="ios-switch-knob" />
+          </button>
         </div>
 
         {/* Auto-actualización de yt-dlp (Off / Diaria / Semanal) */}

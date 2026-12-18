@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sun, Moon, Settings, Timer } from 'lucide-react';
+import { Sun, Moon, Settings, Timer, Film, Headphones } from 'lucide-react';
 
 export default function Header({
   theme,
@@ -9,6 +9,8 @@ export default function Header({
   health,
   serverUrl,
   sleepRemainingMin,
+  appExperience = 'video',
+  onChangeExperience,
 }) {
   const isOnline = health?.status === 'ok';
   const isTailscale = /100\.\d+\.\d+\.\d+/.test(serverUrl || '');
@@ -22,8 +24,11 @@ export default function Header({
     <header className="top-header">
       <div className="top-header-inner">
         <div>
-          <button onClick={onGoHome} style={{ padding: 0, textAlign: 'left', display: 'block' }}>
+          <button onClick={onGoHome} style={{ padding: 0, textAlign: 'left', display: 'flex', alignItems: 'baseline', gap: 6 }}>
             <h1 className="brand-title">VidHub</h1>
+            {appExperience === 'music' && (
+              <span style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--accent)' }}>Music</span>
+            )}
           </button>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <button onClick={onOpenSettings} className="status-line">
@@ -53,7 +58,27 @@ export default function Header({
         </div>
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        {onChangeExperience && (
+          <div className="exp-switcher" role="group" aria-label="Modo de interfaz">
+            <button
+              onClick={() => onChangeExperience('video')}
+              className={`exp-pill ${appExperience === 'video' ? 'active' : ''}`}
+              title="Interfaz Video (estilo YouTube)"
+            >
+              <Film size={13} />
+              <span className="hide-mobile-text">Video</span>
+            </button>
+            <button
+              onClick={() => onChangeExperience('music')}
+              className={`exp-pill ${appExperience === 'music' ? 'active' : ''}`}
+              title="Interfaz Música (estilo YouTube Music)"
+            >
+              <Headphones size={13} />
+              <span className="hide-mobile-text">Música</span>
+            </button>
+          </div>
+        )}
         <button
           onClick={onToggleTheme}
           className="circle-icon-btn"

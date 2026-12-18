@@ -1,5 +1,5 @@
 import React from 'react';
-import { Heart, ListPlus, Plus, Check, Trash2 } from 'lucide-react';
+import { Heart, ListPlus, Plus, Check, Trash2, Play } from 'lucide-react';
 import { formatDuration, formatCompactCount, getChannelKey } from '../utils/format';
 
 export function VideoCard({
@@ -163,5 +163,83 @@ export function CompactVideoRow({
         </button>
       )}
     </div>
+  );
+}
+
+export function MusicCard({
+  video,
+  isFavorite = false,
+  onPlay,
+  onToggleFavorite,
+  onOpenCollectionPicker,
+}) {
+  return (
+    <article className="music-card" onClick={() => onPlay(video)}>
+      <div className="music-cover-wrap">
+        {video.thumbnail ? (
+          <img src={video.thumbnail} alt={video.title} className="music-cover-img" loading="lazy" />
+        ) : (
+          <div style={{ width: '100%', height: '100%', background: 'var(--bg-elevated)' }} />
+        )}
+        <span className="music-play-fab" aria-hidden="true">
+          <Play size={16} fill="#ffffff" />
+        </span>
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <h3
+            style={{
+              margin: 0,
+              fontSize: '0.86rem',
+              fontWeight: 700,
+              lineHeight: 1.32,
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
+            }}
+          >
+            {video.title}
+          </h3>
+          <div
+            className="tabular"
+            style={{
+              marginTop: 3,
+              fontSize: '0.75rem',
+              color: 'var(--text-secondary)',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {video.channel} · {formatDuration(video.duration)}
+          </div>
+        </div>
+
+        <button
+          className={`icon-action-btn ${isFavorite ? 'active-heart' : ''}`}
+          style={{ width: 28, height: 28 }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleFavorite(video);
+          }}
+          title="Favorito"
+        >
+          <Heart size={15} fill={isFavorite ? 'currentColor' : 'none'} />
+        </button>
+        <button
+          className="icon-action-btn"
+          style={{ width: 28, height: 28 }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenCollectionPicker(video);
+          }}
+          title="Cola o Colección"
+        >
+          <ListPlus size={15} />
+        </button>
+      </div>
+    </article>
   );
 }

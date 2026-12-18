@@ -1,13 +1,14 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import Header from './components/Header';
 import BottomDock from './components/BottomDock';
-import { VideoCard } from './components/VideoCard';
+import { VideoCard, MusicCard } from './components/VideoCard';
 import SearchView from './components/SearchView';
 import ChannelsView from './components/ChannelsView';
 import LibraryView from './components/LibraryView';
 import PlayerView from './components/PlayerView';
 import SettingsSheet from './components/SettingsSheet';
 import PinLockOverlay from './components/PinLockOverlay';
+import ModeSplash from './components/ModeSplash';
 import { QuickAddSheet, CollectionPickerSheet } from './components/Modals';
 import { api, getDefaultServerUrl, setServerUrl, fetchSponsorSegments } from './services/api';
 import {
@@ -17,13 +18,21 @@ import {
   removeOfflineMedia,
 } from './services/offlineDb';
 
-const BASE_HOME_FILTERS = [
+const VIDEO_HOME_FILTERS = [
   { label: 'Para ti', query: null, isPersonalized: true },
   { label: 'Suscripciones', query: null, isSubscriptions: true },
   { label: 'Sin ver', query: null },
   { label: 'Música', query: 'exitos musica latina acustico lofi' },
   { label: 'Cursos', query: 'curso completo español programacion arquitectura' },
   { label: 'IA & Dev', query: 'inteligencia artificial desarrollo software nodejs' },
+];
+
+const MUSIC_HOME_FILTERS = [
+  { label: 'Para ti', query: null, isPersonalized: true },
+  { label: 'Suscripciones', query: null, isSubscriptions: true },
+  { label: 'Mixes', query: 'mix exitos musica latina reggaeton pop' },
+  { label: 'Acústico', query: 'sesiones acusticas en vivo baladas español' },
+  { label: 'Lo-Fi', query: 'lofi beats relax focus instrumental' },
 ];
 
 const PLAYBACK_RATES = [1, 1.25, 1.5, 2, 0.75];
@@ -56,6 +65,17 @@ function readLocal(key, fallback) {
 
 export default function App() {
   const [theme, setTheme] = useState(() => localStorage.getItem('vidhub_theme') || 'dark');
+  const [appExperience, setAppExperience] = useState(() => localStorage.getItem('vidhub_experience') || 'video'); // 'video' | 'music'
+  const [askModeOnStart, setAskModeOnStart] = useState(() => {
+    const saved = localStorage.getItem('vidhub_ask_mode');
+    return saved === null ? true : saved === '1';
+  });
+  const [showModeSplash, setShowModeSplash] = useState(() => {
+    const hasSavedChoice = Boolean(localStorage.getItem('vidhub_experience'));
+    const askPref = localStorage.getItem('vidhub_ask_mode');
+    const shouldAsk = askPref === null ? !hasSavedChoice : askPref === '1';
+    return shouldAsk && sessionStorage.getItem('vidhub_splash_done') !== '1';
+  });
   const [serverUrl, setServerUrlState] = useState(() => getDefaultServerUrl());
   const [health, setHealth] = useState(null);
   const [updatingEngine, setUpdatingEngine] = useState(false);
@@ -98,7 +118,9 @@ export default function App() {
   const [userQueue, setUserQueue] = useState(() => readLocal('vidhub_user_queue', []));
   const [loadingVideo, setLoadingVideo] = useState(false);
   const [playerExpanded, setPlayerExpanded] = useState(false);
-  const [playerMode, setPlayerMode] = useState('video'); // 'video' | 'audio'
+  const [playerMode, setPlayerMode] = useState(() =>
+    localStorage.getItem('vidhub_experience') === 'music' ? 'audio' : 'video'
+  ); // 'video' | 'audio'
   const [sponsorSegments, setSponsorSegments] = useState([]);
   const [initialSeekTime, setInitialSeekTime] = useState(null);
   const [downloadingOffline, setDownloadingOffline] = useState(false);
@@ -262,25 +284,25 @@ export default function App() {
     });
   }, []);
 
-  // Construir chips dinámicos de Inicio (Para ti + Sin ver + últimas 4 búsquedas + categorías base)
+  // Construir chips dinámicos de Inicio según experiencia (VidHub Video vs VidHub Music)
   const homeFilters = React.useMemo(() => {
-    const baseLabels = new Set(BASE_HOME_FILTERS.map((f) => f.label.toLowerCase()));
+    const baseList = appExperience === 'music' ? MUSIC_HOME_FILTERS : VIDEO_HOME_FILTERS;
+    const baseLabels = new Set(baseList.map((f) => f.label.toLowerCase()));
     const dynamicPills = searchHistory
       .filter((term) => !baseLabels.has(term.toLowerCase()))
       .slice(0, 4)
       .map((term) => ({
         label: capitalizePill(term),
-        query: `${term} canciones mix relacionados`,
+        query: appExperience === 'music' ? `${term} canciones audio mix` : `${term} canciones mix relacionados`,
         isDynamicSearch: true,
       }));
+    const splitAt = appExperience === 'music' ? 2 : 3;
     return [
-      BASE_HOME_FILTERS[0], // Para ti
-      BASE_HOME_FILTERS[1], // Suscripciones
-      BASE_HOME_FILTERS[2], // Sin ver
+      ...baseList.slice(0, splitAt),
       ...dynamicPills,
-      ...BASE_HOME_FILTERS.slice(3),
+      ...baseList.slice(splitAt),
     ];
-  }, [searchHistory]);
+  }, [searchHistory, appExperience]);
 
   // Semillas personalizadas basadas en las búsquedas recientes y artistas reproducidos
   const personalizedSeedsKey = React.useMemo(() => {
@@ -1030,8 +1052,34 @@ export default function App() {
   const isInAnyCol = (videoId) =>
     collections.some((c) => c.items.some((i) => i.id === videoId));
 
+  const handleSelectExperience = (nextExp, persistChoice = true) => {
+    setAppExperience(nextExp);
+    setPlayerMode(nextExp === 'music' ? 'audio' : 'video');
+    setHomeFilter('Para ti');
+    if (persistChoice) {
+      localStorage.setItem('vidhub_experience', nextExp);
+    }
+    showToast(
+      nextExp === 'music'
+        ? 'VidHub Music activo · Carga rápida y segundo plano'
+        : 'VidHub Video activo · Experiencia completa'
+    );
+  };
+
+  const handleSplashChoose = (chosenMode, remember) => {
+    localStorage.setItem('vidhub_experience', chosenMode);
+    localStorage.setItem('vidhub_ask_mode', remember ? '0' : '1');
+    setAskModeOnStart(!remember);
+    sessionStorage.setItem('vidhub_splash_done', '1');
+    setShowModeSplash(false);
+    handleSelectExperience(chosenMode, true);
+  };
+
   return (
     <div className="app-container">
+      {showModeSplash && !(pinCode && !pinUnlocked) && (
+        <ModeSplash onSelectMode={handleSplashChoose} />
+      )}
       {pinCode && !pinUnlocked && (
         <PinLockOverlay
           expectedPin={pinCode}
@@ -1049,6 +1097,8 @@ export default function App() {
         health={health}
         serverUrl={serverUrl}
         sleepRemainingMin={sleepRemainingMin}
+        appExperience={appExperience}
+        onChangeExperience={(exp) => handleSelectExperience(exp, true)}
       />
 
       <main className="page-body">
@@ -1184,21 +1234,39 @@ export default function App() {
                 )}
 
                 {!loadingHome && displayedHomeVideos.length > 0 && (
-                  <div className="video-grid">
-                    {displayedHomeVideos.map((video) => (
-                      <VideoCard
-                        key={video.id}
-                        video={video}
-                        watchedPct={watchedMap[video.id] || 0}
-                        isFavorite={favorites.some((f) => f.id === video.id)}
-                        inAnyCollection={isInAnyCol(video.id)}
-                        onPlay={(v) => handlePlayVideo(v, displayedHomeVideos)}
-                        onToggleFavorite={handleToggleFavorite}
-                        onOpenCollectionPicker={setCollectionTargetVideo}
-                        onOpenChannel={handleOpenChannel}
-                      />
-                    ))}
-                  </div>
+                  appExperience === 'music' ? (
+                    <div className="music-grid">
+                      {displayedHomeVideos.map((video) => (
+                        <MusicCard
+                          key={video.id}
+                          video={video}
+                          isFavorite={favorites.some((f) => f.id === video.id)}
+                          onPlay={(v) => {
+                            setPlayerMode('audio');
+                            handlePlayVideo(v, displayedHomeVideos);
+                          }}
+                          onToggleFavorite={handleToggleFavorite}
+                          onOpenCollectionPicker={setCollectionTargetVideo}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="video-grid">
+                      {displayedHomeVideos.map((video) => (
+                        <VideoCard
+                          key={video.id}
+                          video={video}
+                          watchedPct={watchedMap[video.id] || 0}
+                          isFavorite={favorites.some((f) => f.id === video.id)}
+                          inAnyCollection={isInAnyCol(video.id)}
+                          onPlay={(v) => handlePlayVideo(v, displayedHomeVideos)}
+                          onToggleFavorite={handleToggleFavorite}
+                          onOpenCollectionPicker={setCollectionTargetVideo}
+                          onOpenChannel={handleOpenChannel}
+                        />
+                      ))}
+                    </div>
+                  )
                 )}
 
                 {!loadingHome && displayedHomeVideos.length === 0 && (
@@ -1330,6 +1398,15 @@ export default function App() {
         sleepMinutes={sleepMinutes}
         onSelectSleepMinutes={handleSelectSleepMinutes}
         pinCode={pinCode}
+        askModeOnStart={askModeOnStart}
+        onToggleAskModeOnStart={() => {
+          setAskModeOnStart((v) => {
+            const next = !v;
+            localStorage.setItem('vidhub_ask_mode', next ? '1' : '0');
+            showToast(next ? 'Preguntará Video / Música al abrir VidHub' : 'Entrará directo al último modo');
+            return next;
+          });
+        }}
         onSavePinCode={(nextPin) => {
           setPinCode(nextPin);
           if (nextPin) {
