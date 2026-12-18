@@ -69,6 +69,7 @@ export default function PlayerView({
   const mediaRetryRef = useRef(0);
   const bgHandoffRef = useRef(false);
   const isPlayingRef = useRef(false);
+  const audioUnlockedRef = useRef(false);
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [buffering, setBuffering] = useState(false);
@@ -88,6 +89,44 @@ export default function PlayerView({
   useEffect(() => {
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
+
+  // Desbloquear <audio> en el primer toque del usuario para que Chrome Android permita reproducir en segundo plano al salir
+  useEffect(() => {
+    const unlockAudio = () => {
+      if (audioUnlockedRef.current || !audioRef.current) return;
+      const el = audioRef.current;
+      if (el.getAttribute('src')) {
+        audioUnlockedRef.current = true;
+        return;
+      }
+      el.muted = true;
+      el.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+      el.play()
+        .then(() => {
+          el.pause();
+          el.removeAttribute('src');
+          el.muted = false;
+          audioUnlockedRef.current = true;
+        })
+        .catch(() => {
+          el.muted = false;
+        });
+    };
+    document.addEventListener('pointerdown', unlockAudio, { passive: true });
+    return () => document.removeEventListener('pointerdown', unlockAudio);
+  }, []);
+
+  // Al volver desde la ventana flotante (PiP) mostrar siempre el video y nunca Inicio
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (!videoEl) return undefined;
+    const onLeavePip = () => {
+      if (onExpand) onExpand();
+      window.scrollTo({ top: 0 });
+    };
+    videoEl.addEventListener('leavepictureinpicture', onLeavePip);
+    return () => videoEl.removeEventListener('leavepictureinpicture', onLeavePip);
+  }, [onExpand]);
 
   // Subir automáticamente al reproductor al elegir cualquier video/canción (especialmente en móvil)
   useEffect(() => {
@@ -122,7 +161,12 @@ export default function PlayerView({
           if (t > 0) {
             try { audioEl.currentTime = t; } catch {}
           }
-          audioEl.play().catch(() => {});
+          audioEl.muted = false;
+          audioEl.play().then(() => {
+            if ('mediaSession' in navigator) {
+              navigator.mediaSession.playbackState = 'playing';
+            }
+          }).catch(() => {});
         };
         if (audioEl.readyState >= 1) {
           startBg();
@@ -310,7 +354,7 @@ export default function PlayerView({
   const handleMediaError = (e) => {
     const el = e.currentTarget;
     const src = el.getAttribute('src');
-    if (!src || !videoData?.id) return; // error de limpieza al cambiar de video: ignorar
+    if (!src || src.startsWith('data:') || !videoData?.id) return; // ignorar limpieza o desbloqueo silencioso
     if (src.startsWith('blob:')) {
       setBuffering(false);
       showToast('No se pudo reproducir el archivo offline');
@@ -397,9 +441,9 @@ export default function PlayerView({
       if (videoEl && document.pictureInPictureEnabled && !videoEl.disablePictureInPicture) {
         if (document.pictureInPictureElement) {
           await document.exitPictureInPicture();
+          if (onExpand) onExpand();
         } else {
           await videoEl.requestPictureInPicture();
-          onMinimize();
           return;
         }
       } else {
