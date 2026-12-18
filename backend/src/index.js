@@ -252,11 +252,16 @@ app.get('/api/stream/:id', async (req, res, next) => {
       upstream.headers.get('content-type') || (mode === 'video' ? 'video/mp4' : 'audio/mp4')
     );
     res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
     const contentLength = upstream.headers.get('content-length');
     if (contentLength) res.setHeader('Content-Length', contentLength);
     const contentRange = upstream.headers.get('content-range');
     if (contentRange) res.setHeader('Content-Range', contentRange);
+
+    if (req.method === 'HEAD') {
+      upstream.body?.cancel().catch(() => {});
+      return res.end();
+    }
 
     if (upstream.body) {
       await writeWebBody(upstream.body, res, controller.signal);

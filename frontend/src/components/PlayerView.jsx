@@ -17,6 +17,8 @@ import {
   SkipForward,
   SkipBack,
   Repeat,
+  RotateCcw,
+  RotateCw,
 } from 'lucide-react';
 import { formatDuration, formatCompactCount, getChannelKey } from '../utils/format';
 import { api } from '../services/api';
@@ -65,17 +67,88 @@ export default function PlayerView({
   const lastSkippedRef = useRef(-1);
   const prevVideoIdRef = useRef(null);
   const mediaRetryRef = useRef(0);
+  const bgHandoffRef = useRef(false);
+  const isPlayingRef = useRef(false);
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [buffering, setBuffering] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [seekingTime, setSeekingTime] = useState(null);
   const [noteOpen, setNoteOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
   const [descOpen, setDescOpen] = useState(false);
   const [chaptersExpanded, setChaptersExpanded] = useState(false);
 
-  const activeMediaEl = () => (mode === 'audio' ? audioRef.current : videoRef.current);
+  const activeMediaEl = () => {
+    if (bgHandoffRef.current && audioRef.current) return audioRef.current;
+    return mode === 'audio' ? audioRef.current : videoRef.current;
+  };
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  // Subir automáticamente al reproductor al elegir cualquier video/canción (especialmente en móvil)
+  useEffect(() => {
+    if (expanded && videoData?.id) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [videoData?.id, expanded]);
+
+  // Relevo automático a segundo plano al salir de la pantalla o bloquear el celular en modo Video
+  useEffect(() => {
+    const onVisibility = () => {
+      if (!videoData?.id || mode !== 'video') return;
+      const videoEl = videoRef.current;
+      const audioEl = audioRef.current;
+      if (!videoEl || !audioEl) return;
+
+      if (document.visibilityState === 'hidden') {
+        // Si está en Picture-in-Picture nativo, no interferir
+        if (document.pictureInPictureElement === videoEl) return;
+        const wasActive = !videoEl.paused || isPlayingRef.current;
+        if (!wasActive) return;
+
+        const t = videoEl.currentTime || savedTimeRef.current || 0;
+        bgHandoffRef.current = true;
+        videoEl.pause();
+
+        const audioSrc = videoData.offlineBlobUrl || api.getStreamUrl(videoData.id, 'audio', serverUrl);
+        if (audioEl.src !== audioSrc) {
+          audioEl.src = audioSrc;
+        }
+        const startBg = () => {
+          if (t > 0) {
+            try { audioEl.currentTime = t; } catch {}
+          }
+          audioEl.play().catch(() => {});
+        };
+        if (audioEl.readyState >= 1) {
+          startBg();
+        } else {
+          audioEl.addEventListener('loadedmetadata', startBg, { once: true });
+          audioEl.play().catch(() => {});
+        }
+      } else if (document.visibilityState === 'visible' && bgHandoffRef.current) {
+        bgHandoffRef.current = false;
+        const t = audioEl.currentTime || savedTimeRef.current || 0;
+        const resumePlay = !audioEl.paused;
+        audioEl.pause();
+        audioEl.removeAttribute('src');
+        audioEl.load();
+        if (t > 0) {
+          try { videoEl.currentTime = t; } catch {}
+        }
+        if (resumePlay) {
+          videoEl.play().catch(() => {});
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [videoData?.id, videoData?.offlineBlobUrl, mode, serverUrl]);
 
   // Pausar cuando se dispara el temporizador de apagado
   useEffect(() => {
@@ -91,6 +164,7 @@ export default function PlayerView({
 
     const isNewVideo = prevVideoIdRef.current !== videoData.id;
     mediaRetryRef.current = 0;
+    bgHandoffRef.current = false;
     if (isNewVideo) {
       prevVideoIdRef.current = videoData.id;
       savedTimeRef.current = 0;
@@ -496,6 +570,7 @@ export default function PlayerView({
                   ref={videoRef}
                   controls
                   playsInline
+                  preload="metadata"
                   poster={videoData?.thumbnail || undefined}
                   onTimeUpdate={handleTimeUpdate}
                   onWaiting={() => setBuffering(true)}
@@ -505,7 +580,9 @@ export default function PlayerView({
                   }}
                   onCanPlay={() => setBuffering(false)}
                   onPlay={() => setIsPlaying(true)}
-                  onPause={() => setIsPlaying(false)}
+                  onPause={() => {
+                    if (!bgHandoffRef.current) setIsPlaying(false);
+                  }}
                   onEnded={handleMediaEnded}
                   onError={handleMediaError}
                 />
@@ -533,6 +610,98 @@ export default function PlayerView({
                   </div>
                 )}
               </div>
+
+              {/* Barra táctil de línea de tiempo + -10s / +10s para control preciso en móvil */}
+              {mode === 'video' && videoData && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '10px 14px',
+                    borderRadius: 16,
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <button
+                    onClick={() => {
+                      const el = activeMediaEl();
+                      if (el) {
+                        const next = Math.max(0, (el.currentTime || 0) - 10);
+                        el.currentTime = next;
+                        setCurrentTime(next);
+                      }
+                    }}
+                    className="icon-action-btn"
+                    style={{ width: 32, height: 32 }}
+                    title="Retroceder 10 segundos"
+                    aria-label="Retroceder 10 segundos"
+                  >
+                    <RotateCcw size={16} />
+                  </button>
+
+                  <span className="tabular" style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', minWidth: 42 }}>
+                    {formatDuration(seekingTime !== null ? seekingTime : currentTime, { allowLive: false })}
+                  </span>
+
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(1, Math.floor(duration || videoData.duration || 100))}
+                    value={Math.floor(seekingTime !== null ? seekingTime : currentTime)}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setSeekingTime(val);
+                    }}
+                    onMouseUp={(e) => {
+                      const val = Number(e.currentTarget.value);
+                      const el = activeMediaEl();
+                      if (el) el.currentTime = val;
+                      setCurrentTime(val);
+                      setSeekingTime(null);
+                    }}
+                    onTouchEnd={(e) => {
+                      const val = Number(e.currentTarget.value);
+                      const el = activeMediaEl();
+                      if (el) el.currentTime = val;
+                      setCurrentTime(val);
+                      setSeekingTime(null);
+                    }}
+                    onKeyUp={(e) => {
+                      const val = Number(e.currentTarget.value);
+                      const el = activeMediaEl();
+                      if (el) el.currentTime = val;
+                      setCurrentTime(val);
+                      setSeekingTime(null);
+                    }}
+                    style={{ flex: 1, accentColor: 'var(--accent)', height: 24, cursor: 'pointer' }}
+                    aria-label="Línea de tiempo"
+                  />
+
+                  <span className="tabular" style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', minWidth: 42, textAlign: 'right' }}>
+                    {formatDuration(duration || videoData.duration || 0, { allowLive: false })}
+                  </span>
+
+                  <button
+                    onClick={() => {
+                      const el = activeMediaEl();
+                      if (el) {
+                        const maxD = el.duration || duration || videoData.duration || Infinity;
+                        const next = Math.min(maxD, (el.currentTime || 0) + 10);
+                        el.currentTime = next;
+                        setCurrentTime(next);
+                      }
+                    }}
+                    className="icon-action-btn"
+                    style={{ width: 32, height: 32 }}
+                    title="Adelantar 10 segundos"
+                    aria-label="Adelantar 10 segundos"
+                  >
+                    <RotateCw size={16} />
+                  </button>
+                </div>
+              )}
 
               {/* Escenario de Audio en Segundo Plano */}
               {mode === 'audio' && videoData && (
