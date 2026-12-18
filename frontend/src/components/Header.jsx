@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sun, Moon, Settings, Timer, Film, Headphones, Clapperboard } from 'lucide-react';
+import { Sun, Moon, Settings, Timer, Film, Headphones, Clapperboard, Mic } from 'lucide-react';
 
 export default function Header({
   theme,
@@ -11,6 +11,10 @@ export default function Header({
   sleepRemainingMin,
   appExperience = 'video',
   onChangeExperience,
+  handsFreeActive = false,
+  handsFreeListening = false,
+  handsFreeLastHeard = '',
+  onToggleHandsFree,
 }) {
   const isOnline = health?.status === 'ok';
   const isTailscale = /100\.\d+\.\d+\.\d+/.test(serverUrl || '');
@@ -58,6 +62,16 @@ export default function Header({
               {sleepRemainingMin}m
             </span>
           )}
+          {handsFreeActive && (
+            <button
+              onClick={onToggleHandsFree}
+              className="voice-status-pill"
+              title="Modo Manos Libres activo · Toca para desactivar"
+            >
+              <span className="voice-status-pill-dot" />
+              <span>{handsFreeLastHeard ? `“${handsFreeLastHeard}”` : 'Manos libres'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -89,6 +103,27 @@ export default function Header({
               <span className="hide-mobile-text">Cine</span>
             </button>
           </div>
+        )}
+        {onToggleHandsFree && (
+          <button
+            onClick={onToggleHandsFree}
+            className={`circle-icon-btn voice-mic-btn ${handsFreeActive ? 'active' : ''}`}
+            title={
+              handsFreeActive
+                ? 'Desactivar Modo Manos Libres por voz'
+                : 'Activar Modo Manos Libres (di "Pon...", "Pausa", "Siguiente")'
+            }
+            aria-label="Modo Manos Libres por voz"
+            aria-pressed={handsFreeActive}
+          >
+            <Mic size={18} />
+            {handsFreeActive && (
+              <span
+                className={`voice-pulse-dot ${handsFreeListening ? 'listening' : ''}`}
+                aria-hidden="true"
+              />
+            )}
+          </button>
         )}
         <button
           onClick={onToggleTheme}

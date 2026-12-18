@@ -13,6 +13,7 @@ const LibraryView = lazy(() => import('./components/LibraryView'));
 const SettingsSheet = lazy(() => import('./components/SettingsSheet'));
 const CinemaView = lazy(() => import('./components/CinemaView'));
 import { api, getDefaultServerUrl, setServerUrl, fetchSponsorSegments } from './services/api';
+import { useHandsFreeVoice } from './hooks/useHandsFreeVoice';
 import {
   listOfflineMedia,
   saveOfflineMedia,
@@ -141,6 +142,8 @@ export default function App() {
   const [sleepDeadline, setSleepDeadline] = useState(null);
   const [sleepRemainingMin, setSleepRemainingMin] = useState(null);
   const [pauseSignal, setPauseSignal] = useState(0);
+  const [playSignal, setPlaySignal] = useState(0);
+  const voiceSearchSeqRef = useRef(0);
 
   // Toast
   const [toastText, setToastText] = useState('');
@@ -663,6 +666,78 @@ export default function App() {
       }
     }
   };
+
+  // Ejecución de comandos del Modo Manos Libres por Voz (escucha continua)
+  const handleVoiceCommand = async (cmd) => {
+    if (!cmd) return;
+
+    if (cmd.type === 'pause') {
+      if (currentVideoData?.id) {
+        setPauseSignal((n) => n + 1);
+        showToast('Pausado por voz');
+      }
+      return;
+    }
+
+    if (cmd.type === 'play') {
+      if (currentVideoData?.id) {
+        setPlaySignal((n) => n + 1);
+        showToast('Reproduciendo por voz');
+      }
+      return;
+    }
+
+    if (cmd.type === 'next') {
+      if (hasNextInQueue) {
+        showToast('Siguiente por voz...');
+        handlePlayNext();
+      } else {
+        showToast('No hay otro video en la cola');
+      }
+      return;
+    }
+
+    if (cmd.type === 'playQuery' && cmd.query) {
+      const query = cmd.query.trim();
+      if (query.length < 2) return;
+      voiceSearchSeqRef.current += 1;
+      const reqSeq = voiceSearchSeqRef.current;
+
+      handleRecordSearch(query);
+      showToast(`Buscando por voz: ${query}...`);
+
+      try {
+        const data = await api.search(query, serverUrl);
+        if (reqSeq !== voiceSearchSeqRef.current) return;
+
+        const validResults = (Array.isArray(data?.results) ? data.results : []).filter(
+          (item) => item?.id && isValidYoutubeId(item.id) && !item.isLiveTv && !item.isLocalMovie
+        );
+
+        if (validResults.length === 0) {
+          showToast(`No se encontró ningún video para "${query}"`);
+          return;
+        }
+
+        const first = validResults[0];
+        showToast(`Reproduciendo: ${first.title}`);
+        handlePlayVideo(first, validResults);
+      } catch (err) {
+        if (reqSeq !== voiceSearchSeqRef.current) return;
+        showToast(err?.message || `No se pudo buscar "${query}"`);
+      }
+    }
+  };
+
+  const {
+    handsFreeActive,
+    handsFreeListening,
+    handsFreeLastHeard,
+    toggleHandsFree,
+  } = useHandsFreeVoice({
+    onCommand: handleVoiceCommand,
+    showToast,
+  });
 
   // Pre-carga ligera deduplicada en cliente (evita saturar Termux con peticiones repetidas)
   const prefetchCandidates = useCallback(
@@ -1224,6 +1299,10 @@ export default function App() {
         sleepRemainingMin={sleepRemainingMin}
         appExperience={appExperience}
         onChangeExperience={(exp) => handleSelectExperience(exp, true)}
+        handsFreeActive={handsFreeActive}
+        handsFreeListening={handsFreeListening}
+        handsFreeLastHeard={handsFreeLastHeard}
+        onToggleHandsFree={toggleHandsFree}
       />
 
       <main className="page-body">
@@ -1326,6 +1405,7 @@ export default function App() {
           hasNext={hasNextInQueue}
           hasPrev={hasPrevInQueue}
           pauseSignal={pauseSignal}
+          playSignal={playSignal}
           showToast={showToast}
         />
 

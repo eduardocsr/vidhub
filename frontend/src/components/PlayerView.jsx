@@ -82,6 +82,7 @@ export default function PlayerView({
   hasNext = false,
   hasPrev = false,
   pauseSignal,
+  playSignal,
   showToast,
 }) {
   const videoRef = useRef(null);
@@ -353,7 +354,7 @@ export default function PlayerView({
     if (audioRef.current) audioRef.current.playbackRate = playbackRate;
   }, [playbackRate, videoData?.id, mode]);
 
-  // Pausar cuando se dispara el temporizador de apagado
+  // Pausar cuando se dispara el temporizador de apagado o comando de voz
   useEffect(() => {
     if (!pauseSignal) return;
     explicitUserPausedRef.current = true;
@@ -363,6 +364,17 @@ export default function PlayerView({
     if (audioRef.current) audioRef.current.pause();
     setIsPlaying(false);
   }, [pauseSignal, watchdog.markUserPause]);
+
+  // Reanudar cuando se dispara el comando de voz ("continuar" / "play")
+  useEffect(() => {
+    if (!playSignal) return;
+    const el = activeMediaEl();
+    if (!el) return;
+    explicitUserPausedRef.current = false;
+    watchdog.markUserPlay();
+    el.play().then(() => setIsPlaying(true)).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playSignal, watchdog.markUserPlay]);
 
   // Configurar fuente de reproducción cortando inmediatamente cualquier conexión previa
   useEffect(() => {
