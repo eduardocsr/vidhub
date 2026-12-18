@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link2, Tv, FolderPlus, Check, Plus, X } from 'lucide-react';
+import { Link2, FolderPlus, Check, Plus, X, ListMusic } from 'lucide-react';
 import { extractYoutubeId } from '../utils/format';
 
 export function QuickAddSheet({
@@ -104,6 +104,8 @@ export function CollectionPickerSheet({
   collections,
   onToggleVideoInCollection,
   onCreateCollection,
+  onAddToQueue,
+  isInQueue = false,
 }) {
   const [newName, setNewName] = useState('');
 
@@ -137,6 +139,41 @@ export function CollectionPickerSheet({
         >
           {video.title}
         </p>
+
+        {/* Acción rápida: Añadir a la cola dinámica */}
+        {onAddToQueue && (
+          <button
+            onClick={() => {
+              onAddToQueue(video);
+              onClose();
+            }}
+            style={{
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '13px 16px',
+              borderRadius: 16,
+              marginBottom: 14,
+              background: isInQueue ? 'var(--success-soft)' : 'var(--bg-elevated)',
+              border: `1px solid ${isInQueue ? 'var(--success)' : 'var(--border-strong)'}`,
+              textAlign: 'left',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <ListMusic size={18} style={{ color: isInQueue ? 'var(--success)' : 'var(--accent)' }} />
+              <div>
+                <div style={{ fontSize: '0.9rem', fontWeight: 700 }}>
+                  {isInQueue ? 'Ya está en tu cola' : 'Añadir a la cola'}
+                </div>
+                <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
+                  Sonará automáticamente después de la actual
+                </div>
+              </div>
+            </div>
+            <Plus size={17} style={{ color: isInQueue ? 'var(--success)' : 'var(--text-primary)' }} />
+          </button>
+        )}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 18 }}>
           {collections.map((col) => {

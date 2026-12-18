@@ -95,6 +95,7 @@ export default function App() {
   // Estado del Reproductor Inteligente y Cola Continua
   const [currentVideoData, setCurrentVideoData] = useState(null);
   const [playQueue, setPlayQueue] = useState([]);
+  const [userQueue, setUserQueue] = useState(() => readLocal('vidhub_user_queue', []));
   const [loadingVideo, setLoadingVideo] = useState(false);
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const [playerMode, setPlayerMode] = useState('video'); // 'video' | 'audio'
@@ -143,6 +144,7 @@ export default function App() {
   useEffect(() => { localStorage.setItem('vidhub_rate', String(playbackRate)); }, [playbackRate]);
   useEffect(() => { localStorage.setItem('vidhub_quality', videoQuality); }, [videoQuality]);
   useEffect(() => { localStorage.setItem('vidhub_pin', pinCode); }, [pinCode]);
+  useEffect(() => { localStorage.setItem('vidhub_user_queue', JSON.stringify(userQueue)); }, [userQueue]);
 
   // Sincronización bidireccional de Biblioteca con el servidor (PC <-> Celular por Tailscale)
   const lastSyncedAtRef = useRef(0);
@@ -547,13 +549,64 @@ export default function App() {
     : -1;
   const hasPrevInQueue = currentQueueIdx > 0;
   const hasNextInQueue =
-    shuffleEnabled || repeatMode === 'all'
+    userQueue.length > 0 ||
+    (shuffleEnabled || repeatMode === 'all'
       ? effectiveQueue.length > 1
       : currentQueueIdx !== -1
         ? currentQueueIdx < effectiveQueue.length - 1
-        : effectiveQueue.length > 1;
+        : effectiveQueue.length > 1);
+
+  const handleAddToQueue = (video) => {
+    if (!video?.id) return;
+    if (userQueue.some((item) => item.id === video.id)) {
+      showToast('Ya está en tu cola');
+      return;
+    }
+    const cleanItem = {
+      id: video.id,
+      title: video.title,
+      channel: video.channel,
+      channelHandle: video.channelHandle || null,
+      channelId: video.channelId || null,
+      duration: video.duration || null,
+      thumbnail: video.thumbnail || null,
+    };
+    const nextQueue = [...userQueue, cleanItem];
+    setUserQueue(nextQueue);
+    showToast(`Añadido a la cola (${nextQueue.length} en fila)`);
+  };
+
+  const handleRemoveFromQueue = (videoId) => {
+    setUserQueue((prev) => prev.filter((item) => item.id !== videoId));
+  };
+
+  const handleMoveQueueItem = (index, direction) => {
+    setUserQueue((prev) => {
+      const target = index + direction;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(index, 1);
+      copy.splice(target, 0, moved);
+      return copy;
+    });
+  };
+
+  const handlePlayFromQueue = (video) => {
+    setUserQueue((prev) => prev.filter((item) => item.id !== video.id));
+    handlePlayById(video.id, video, null, { expand: playerExpanded });
+  };
 
   const handlePlayNext = () => {
+    // Prioridad 1: Cola dinámica creada por el usuario
+    if (userQueue.length > 0) {
+      const [nextQueued, ...rest] = userQueue;
+      setUserQueue(rest);
+      if (nextQueued) {
+        handlePlayById(nextQueued.id, nextQueued, null, { expand: playerExpanded });
+      }
+      return;
+    }
+
     if (!effectiveQueue.length) return;
     let nextVideo = null;
     if (shuffleEnabled && effectiveQueue.length > 1) {
@@ -580,17 +633,23 @@ export default function App() {
     }
   };
 
-  // Pre-carga inteligente en segundo plano de los próximos 2 videos de la cola
+  // Pre-carga inteligente en segundo plano de los próximos 2 videos (priorizando la cola del usuario)
   useEffect(() => {
-    if (!currentVideoData?.id || currentVideoData.offlineBlobUrl || !effectiveQueue.length) {
+    if (!currentVideoData?.id || currentVideoData.offlineBlobUrl) {
       return undefined;
     }
     const startIdx = currentQueueIdx !== -1 ? currentQueueIdx + 1 : 0;
-    const nextIds = effectiveQueue
-      .slice(startIdx, startIdx + 3)
-      .filter((v) => v && v.id && v.id !== currentVideoData.id)
-      .slice(0, 2)
-      .map((v) => v.id);
+    const candidates = [
+      ...userQueue,
+      ...effectiveQueue.slice(startIdx, startIdx + 3),
+    ];
+    const nextIds = [];
+    for (const v of candidates) {
+      if (v?.id && v.id !== currentVideoData.id && !nextIds.includes(v.id)) {
+        nextIds.push(v.id);
+      }
+      if (nextIds.length >= 2) break;
+    }
 
     if (nextIds.length === 0) return undefined;
 
@@ -600,7 +659,7 @@ export default function App() {
 
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentVideoData?.id, currentQueueIdx, serverUrl]);
+  }, [currentVideoData?.id, currentQueueIdx, userQueue, serverUrl]);
 
   // Reproducir desde IndexedDB (Descargas offline sin internet)
   const handlePlayOfflineItem = async (offlineSummary) => {
@@ -1031,6 +1090,14 @@ export default function App() {
           onOpenChannel={handleOpenChannel}
           onProgressUpdate={handleProgressUpdate}
           relatedVideos={effectiveQueue}
+          userQueue={userQueue}
+          onPlayFromQueue={handlePlayFromQueue}
+          onMoveQueueItem={handleMoveQueueItem}
+          onRemoveFromQueue={handleRemoveFromQueue}
+          onClearUserQueue={() => {
+            setUserQueue([]);
+            showToast('Cola vaciada');
+          }}
           onPlayVideo={(v) => handlePlayVideo(v, effectiveQueue)}
           autoPlayNext={autoPlayNext}
           onToggleAutoPlayNext={() => {
@@ -1290,13 +1357,15 @@ export default function App() {
         }}
       />
 
-      {/* Guardar en Colección */}
+      {/* Guardar en Colección / Añadir a la cola */}
       <CollectionPickerSheet
         video={collectionTargetVideo}
         onClose={() => setCollectionTargetVideo(null)}
         collections={collections}
         onToggleVideoInCollection={handleToggleVideoInCollection}
         onCreateCollection={handleCreateCollection}
+        onAddToQueue={handleAddToQueue}
+        isInQueue={Boolean(collectionTargetVideo && userQueue.some((i) => i.id === collectionTargetVideo.id))}
       />
 
       {toastText && <div className="toast-banner">{toastText}</div>}

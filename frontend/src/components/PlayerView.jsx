@@ -22,6 +22,9 @@ import {
   SlidersHorizontal,
   RotateCcw,
   RotateCw,
+  ArrowUp,
+  ArrowDown,
+  ListMusic,
 } from 'lucide-react';
 import { formatDuration, formatCompactCount, getChannelKey } from '../utils/format';
 import { api } from '../services/api';
@@ -53,6 +56,11 @@ export default function PlayerView({
   onOpenChannel,
   onProgressUpdate,
   relatedVideos = [],
+  userQueue = [],
+  onPlayFromQueue,
+  onMoveQueueItem,
+  onRemoveFromQueue,
+  onClearUserQueue,
   onPlayVideo,
   autoPlayNext = true,
   onToggleAutoPlayNext,
@@ -1198,24 +1206,133 @@ export default function PlayerView({
               )}
             </div>
 
-            {/* Columna Derecha: Siguientes sugeridos */}
-            {relatedVideos.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
-                <div style={{ fontSize: '0.84rem', fontWeight: 800, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                  A continuación
-                </div>
-                <div className="compact-list">
-                  {relatedVideos
-                    .filter((item) => item.id !== videoData?.id)
-                    .slice(0, 8)
-                    .map((item) => (
-                      <CompactVideoRow
-                        key={item.id}
-                        video={item}
-                        onPlay={onPlayVideo}
-                      />
-                    ))}
-                </div>
+            {/* Columna Derecha: Tu Cola editable + Siguientes sugeridos */}
+            {(userQueue.length > 0 || relatedVideos.length > 0) && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 18, minWidth: 0 }}>
+                {/* Cola dinámica editable */}
+                {userQueue.length > 0 && (
+                  <div
+                    style={{
+                      padding: 14,
+                      borderRadius: 20,
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border-strong)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                        <ListMusic size={16} style={{ color: 'var(--accent)' }} />
+                        <span style={{ fontSize: '0.86rem', fontWeight: 800 }}>En tu cola</span>
+                        <span className="badge-new tabular">{userQueue.length}</span>
+                      </div>
+                      <button
+                        onClick={onClearUserQueue}
+                        style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-secondary)' }}
+                      >
+                        Vaciar
+                      </button>
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      {userQueue.map((item, idx) => (
+                        <div
+                          key={item.id}
+                          onClick={() => onPlayFromQueue(item)}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 10,
+                            padding: 8,
+                            borderRadius: 14,
+                            background: 'var(--bg-base)',
+                            border: '1px solid var(--border-subtle)',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {item.thumbnail && (
+                            <img
+                              src={item.thumbnail}
+                              alt={item.title}
+                              style={{ width: 64, height: 38, borderRadius: 8, objectFit: 'cover', flexShrink: 0 }}
+                            />
+                          )}
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div
+                              style={{
+                                fontSize: '0.8rem',
+                                fontWeight: 700,
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                              }}
+                            >
+                              {item.title}
+                            </div>
+                            <div className="tabular" style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
+                              {item.channel} · {formatDuration(item.duration)}
+                            </div>
+                          </div>
+
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}
+                          >
+                            <button
+                              onClick={() => onMoveQueueItem(idx, -1)}
+                              disabled={idx === 0}
+                              className="icon-action-btn"
+                              style={{ width: 26, height: 26, opacity: idx === 0 ? 0.3 : 1 }}
+                              title="Subir"
+                            >
+                              <ArrowUp size={13} />
+                            </button>
+                            <button
+                              onClick={() => onMoveQueueItem(idx, 1)}
+                              disabled={idx === userQueue.length - 1}
+                              className="icon-action-btn"
+                              style={{ width: 26, height: 26, opacity: idx === userQueue.length - 1 ? 0.3 : 1 }}
+                              title="Bajar"
+                            >
+                              <ArrowDown size={13} />
+                            </button>
+                            <button
+                              onClick={() => onRemoveFromQueue(item.id)}
+                              className="icon-action-btn"
+                              style={{ width: 26, height: 26, color: '#ef4444' }}
+                              title="Quitar de la cola"
+                            >
+                              <X size={14} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {relatedVideos.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+                    <div style={{ fontSize: '0.84rem', fontWeight: 800, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                      A continuación
+                    </div>
+                    <div className="compact-list">
+                      {relatedVideos
+                        .filter((item) => item.id !== videoData?.id)
+                        .slice(0, 8)
+                        .map((item) => (
+                          <CompactVideoRow
+                            key={item.id}
+                            video={item}
+                            onPlay={onPlayVideo}
+                            onAction={onOpenCollectionPicker}
+                          />
+                        ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
