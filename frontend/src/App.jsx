@@ -697,6 +697,16 @@ export default function App() {
       return;
     }
 
+    if (cmd.type === 'prev') {
+      if (hasPrevInQueue) {
+        showToast('Anterior por voz...');
+        handlePlayPrev();
+      } else {
+        showToast('No hay un video anterior en la cola');
+      }
+      return;
+    }
+
     if (cmd.type === 'playQuery' && cmd.query) {
       const query = cmd.query.trim();
       if (query.length < 2) return;

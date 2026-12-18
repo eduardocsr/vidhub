@@ -1,22 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-const COMMAND_COOLDOWN_MS = 2000;
-const RESTART_DELAY_MS = 350;
+const COMMAND_COOLDOWN_MS = 1800;
+const RESTART_DELAY_MS = 280;
 const NETWORK_RETRY_DELAY_MS = 1200;
+
+// Variantes fonéticas frecuentes cuando Chrome en español escucha "VidHub"
+const WAKE_WORD_REGEX =
+  /(?:^|\s)(?:(?:oye|ok)\s+)?(?:vid\s*hub|vidhap|vidhab|vid\s*app|vidap|bit\s*hub|bithub|beat\s*hub|big\s*hub|bid\s*hub|bidhub|vidja)\b\s*(.*)$/i;
+
+const ACTION_VERBS_REGEX =
+  /^(?:ponme|pon|poner|reproduce|reproducir|busca|buscar|escuchar|quiero\s+escuchar)\s+(.+)$/i;
 
 function normalizeText(text = '') {
   return String(text)
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[.,!?¡¿"']/g, ' ')
+    .replace(/[.,:;!?¡¿"']/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-/**
- * Extrae el texto original tras las primeras N palabras (preserva acentos/mayúsculas para la búsqueda).
- */
 function sliceAfterWords(originalText, wordCount) {
   const tokens = String(originalText || '')
     .trim()
@@ -29,9 +33,33 @@ function sliceAfterWords(originalText, wordCount) {
     .trim();
 }
 
+function matchControlCommand(normPhrase, rawTranscript) {
+  if (/^(?:pausa|pausar|detener|deten|para|parar|stop|silencio)$/.test(normPhrase)) {
+    return { type: 'pause', raw: rawTranscript };
+  }
+  if (
+    /^(?:reproduce|reproducir|continuar|continua|reanudar|reanuda|play|dale\s+play|pon\s+play|seguir|sigue|quita\s+pausa|quitar\s+pausa)$/.test(
+      normPhrase
+    )
+  ) {
+    return { type: 'play', raw: rawTranscript };
+  }
+  if (
+    /^(?:siguiente|proxima|proximo|siguiente\s+cancion|siguiente\s+video|cambia|cambiar|salta|saltar|pasa|pasar)$/.test(
+      normPhrase
+    )
+  ) {
+    return { type: 'next', raw: rawTranscript };
+  }
+  if (/^(?:anterior|atras|cancion\s+anterior|video\s+anterior|regresa|regresar)$/.test(normPhrase)) {
+    return { type: 'prev', raw: rawTranscript };
+  }
+  return null;
+}
+
 /**
- * Interpreta solo comandos con palabra clave explícita para evitar falsos positivos
- * cuando está sonando música o alguien habla de fondo.
+ * Interpreta comandos por palabra clave ("VidHub ...") incluso si hay letras de música antes,
+ * y también comandos directos claros ("pon ...", "reproduce", "pausa", "busca ...", "siguiente").
  */
 export function parseHandsFreeCommand(rawTranscript = '') {
   const cleanOriginal = String(rawTranscript || '').trim();
@@ -40,35 +68,62 @@ export function parseHandsFreeCommand(rawTranscript = '') {
   const norm = normalizeText(cleanOriginal);
   if (!norm) return null;
 
-  // 1. Comandos rápidos de control exactos (opcionalmente precedidos de "vidhub")
-  if (/^(?:(?:oye|ok)\s+)?(?:vidhub\s+)?(?:pausa|pausar|detener|deten|para|parar)$/.test(norm)) {
-    return { type: 'pause', raw: cleanOriginal };
-  }
-  if (/^(?:(?:oye|ok)\s+)?(?:vidhub\s+)?(?:continuar|continua|reanudar|reanuda|play|seguir|sigue)$/.test(norm)) {
-    return { type: 'play', raw: cleanOriginal };
-  }
-  if (/^(?:(?:oye|ok)\s+)?(?:vidhub\s+)?(?:siguiente|proxima|proximo|siguiente cancion|siguiente video|cambia|cambiar|salta|saltar)$/.test(norm)) {
-    return { type: 'next', raw: cleanOriginal };
+  // 1. Si contiene la palabra clave "VidHub" (en cualquier parte de la frase, ignorando música previa)
+  const wakeMatch = WAKE_WORD_REGEX.exec(norm);
+  if (wakeMatch) {
+    const afterWakeNorm = String(wakeMatch[1] || '').trim();
+    if (!afterWakeNorm) return null;
+
+    const control = matchControlCommand(afterWakeNorm, cleanOriginal);
+    if (control) return control;
+
+    // Extraer texto original posterior a la palabra clave para preservar tildes/mayúsculas
+    const origMatch = WAKE_WORD_REGEX.exec(
+      cleanOriginal.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    );
+    const totalWordsBeforeWake = origMatch
+      ? cleanOriginal
+          .slice(0, origMatch.index + origMatch[0].length - (origMatch[1]?.length || 0))
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean).length
+      : 0;
+    const afterWakeOriginal = sliceAfterWords(cleanOriginal, totalWordsBeforeWake) || afterWakeNorm;
+
+    // Si tras "VidHub" viene un verbo ("VidHub pon Maluma", "VidHub busca Shakira", "VidHub reproduce...")
+    const verbMatch = ACTION_VERBS_REGEX.exec(afterWakeNorm);
+    if (verbMatch) {
+      const verbWords = afterWakeNorm
+        .slice(0, afterWakeNorm.length - verbMatch[1].length)
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean).length;
+      const query = sliceAfterWords(afterWakeOriginal, verbWords) || verbMatch[1].trim();
+      if (query.length >= 2) {
+        return { type: 'playQuery', query, raw: cleanOriginal };
+      }
+      return null;
+    }
+
+    if (afterWakeOriginal.length >= 2) {
+      return { type: 'playQuery', query: afterWakeOriginal, raw: cleanOriginal };
+    }
+    return null;
   }
 
-  // 2. Comandos de búsqueda/reproducción con prefijo ("pon ...", "reproduce ...", "reproducir ...", "busca ...", "vidhub ...")
-  const playPrefixMatch = /^((?:(?:oye|ok)\s+)?(?:vidhub|pon|ponme|reproduce|reproducir|busca|buscar))\s+(.+)$/.exec(norm);
-  if (playPrefixMatch) {
-    const prefixWords = playPrefixMatch[1].split(/\s+/).filter(Boolean).length;
-    const normRest = playPrefixMatch[2].trim();
+  // 2. Sin "VidHub": aceptar comandos exactos de control ("pausa", "reproduce", "continuar", "siguiente", "anterior")
+  const directControl = matchControlCommand(norm, cleanOriginal);
+  if (directControl) return directControl;
 
-    // Si tras "vidhub" viene un comando de control, tratarlo como control en vez de búsqueda
-    if (/^(?:pausa|pausar|detener|deten|para|parar)$/.test(normRest)) {
-      return { type: 'pause', raw: cleanOriginal };
-    }
-    if (/^(?:continuar|continua|reanudar|reanuda|play|seguir|sigue)$/.test(normRest)) {
-      return { type: 'play', raw: cleanOriginal };
-    }
-    if (/^(?:siguiente|proxima|proximo|siguiente cancion|siguiente video)$/.test(normRest)) {
-      return { type: 'next', raw: cleanOriginal };
-    }
-
-    const query = sliceAfterWords(cleanOriginal, prefixWords) || normRest;
+  // 3. Sin "VidHub": aceptar prefijos directos al inicio ("pon ...", "reproduce ...", "busca ...")
+  const directVerbMatch = ACTION_VERBS_REGEX.exec(norm);
+  if (directVerbMatch) {
+    const verbWords = norm
+      .slice(0, norm.length - directVerbMatch[1].length)
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean).length;
+    const query = sliceAfterWords(cleanOriginal, verbWords) || directVerbMatch[1].trim();
     if (query.length >= 2) {
       return { type: 'playQuery', query, raw: cleanOriginal };
     }
@@ -79,9 +134,10 @@ export function parseHandsFreeCommand(rawTranscript = '') {
 
 /**
  * Hook de Modo Manos Libres por Voz (escucha continua) usando Web Speech API nativa.
- * - Solicita permiso de micrófono una sola vez y reinicia en `onend` si sigue activo.
- * - Cooldown de 2s para evitar comandos/búsquedas duplicadas.
- * - Limpieza completa al desactivar o desmontar.
+ * - En Chrome Android usa sesiones cortas auto-reiniciables (`continuous = false` + reinicio en `onend`)
+ *   para evitar el bloqueo de Chromium Android tras el primer comando.
+ * - Cooldown de 1.8s para evitar ejecuciones duplicadas.
+ * - Limpieza garantizada al desactivar o desmontar.
  */
 export function useHandsFreeVoice({ onCommand, showToast }) {
   const [active, setActive] = useState(false);
@@ -156,9 +212,12 @@ export function useHandsFreeVoice({ onCommand, showToast }) {
 
     try {
       const rec = new SpeechRec();
+      const isAndroid = /Android/i.test(navigator.userAgent || '');
       const browserLang = String(navigator.language || '').trim();
       rec.lang = browserLang.toLowerCase().startsWith('es') ? browserLang : 'es-PE';
-      rec.continuous = true;
+      // En Android Chrome `continuous = true` suele congelarse tras el 1er resultado;
+      // usar `false` + reinicio automático en `onend` mantiene la escucha viva indefinidamente.
+      rec.continuous = !isAndroid;
       rec.interimResults = false;
       rec.maxAlternatives = 1;
       recognitionRef.current = rec;
@@ -186,12 +245,30 @@ export function useHandsFreeVoice({ onCommand, showToast }) {
           }
           lastCommandAtRef.current = now;
 
-          setLastHeard(parsed.type === 'playQuery' ? parsed.query : parsed.raw);
+          const label =
+            parsed.type === 'playQuery'
+              ? parsed.query
+              : parsed.type === 'pause'
+                ? 'Pausa'
+                : parsed.type === 'play'
+                  ? 'Reproducir'
+                  : parsed.type === 'next'
+                    ? 'Siguiente'
+                    : 'Anterior';
+
+          setLastHeard(label);
           if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
           feedbackTimerRef.current = setTimeout(() => setLastHeard(''), 4000);
 
           if (onCommandRef.current) {
             onCommandRef.current(parsed);
+          }
+
+          // En escritorio reiniciar sesión limpia tras comando para evitar acumulación del buffer de voz
+          if (!isAndroid) {
+            try {
+              rec.stop();
+            } catch {}
           }
           break;
         }
@@ -263,12 +340,11 @@ export function useHandsFreeVoice({ onCommand, showToast }) {
     enabledRef.current = true;
     setActive(true);
     if (showToastRef.current) {
-      showToastRef.current('Manos Libres activo · Di "Pon...", "Pausa" o "Siguiente"');
+      showToastRef.current('Manos Libres activo · Di "VidHub pon...", "VidHub pausa" o "VidHub reproduce"');
     }
     startRecognitionSession();
   }, [disableHandsFree, startRecognitionSession]);
 
-  // Limpieza garantizada al desmontar
   useEffect(() => {
     return () => {
       enabledRef.current = false;
