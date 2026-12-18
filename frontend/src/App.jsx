@@ -718,7 +718,7 @@ export default function App() {
     [prefetchCandidates]
   );
 
-  // Pre-carga inteligente en segundo plano de los próximos 2 videos (priorizando la cola del usuario)
+  // Pre-carga ligera en segundo plano del próximo video en cola (1 solo video, 5s después para no competir con el arranque en Termux)
   useEffect(() => {
     if (
       !currentVideoData?.id ||
@@ -732,7 +732,7 @@ export default function App() {
     const startIdx = currentQueueIdx !== -1 ? currentQueueIdx + 1 : 0;
     const candidates = [
       ...userQueue,
-      ...effectiveQueue.slice(startIdx, startIdx + 3),
+      ...effectiveQueue.slice(startIdx, startIdx + 2),
     ];
     const nextIds = [];
     for (const v of candidates) {
@@ -748,44 +748,18 @@ export default function App() {
       ) {
         nextIds.push(v.id);
       }
-      if (nextIds.length >= 2) break;
+      if (nextIds.length >= 1) break;
     }
 
     if (nextIds.length === 0) return undefined;
 
     const timer = setTimeout(() => {
       prefetchCandidates(nextIds, { priority: false });
-    }, 2200);
+    }, 5000);
 
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentVideoData?.id, currentQueueIdx, userQueue, serverUrl, prefetchCandidates]);
-
-  // Pre-cargar silenciosamente los 2 primeros videos de la vista Inicio actual para reducir cold start en el primer Play
-  useEffect(() => {
-    if (
-      activeTab !== 'home' ||
-      appExperience === 'cinema' ||
-      playerExpanded ||
-      loadingHome ||
-      loadingVideo ||
-      homeVideos.length === 0 ||
-      health?.status !== 'ok'
-    ) {
-      return undefined;
-    }
-    const topIds = homeVideos
-      .filter((v) => v?.id && isValidYoutubeId(v.id) && !v.isLiveTv && !v.isLocalMovie)
-      .slice(0, 2)
-      .map((v) => v.id);
-    if (topIds.length === 0) return undefined;
-
-    const timer = setTimeout(() => {
-      prefetchCandidates(topIds, { priority: false });
-    }, 1500);
-
-    return () => clearTimeout(timer);
-  }, [activeTab, appExperience, playerExpanded, loadingHome, loadingVideo, homeVideos, health?.status, prefetchCandidates]);
 
   // Reproducir desde IndexedDB (Descargas offline sin internet)
   const handlePlayOfflineItem = async (offlineSummary) => {

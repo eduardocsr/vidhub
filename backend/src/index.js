@@ -201,8 +201,8 @@ app.post('/api/update-engine', async (_req, res, next) => {
  * Bloque inicial de 2 MB para arranque veloz y bloques subsecuentes de hasta 4 MB con 206 Partial Content:
  * cada salto es una petición pequeña, rápida y con timeouts estrictos para evitar sockets colgados.
  */
-const INITIAL_STREAM_CHUNK_BYTES = Number(process.env.INITIAL_STREAM_CHUNK_BYTES) || 2 * 1024 * 1024;
-const STREAM_CHUNK_BYTES = Number(process.env.STREAM_CHUNK_BYTES) || 4 * 1024 * 1024;
+const INITIAL_STREAM_CHUNK_BYTES = Number(process.env.INITIAL_STREAM_CHUNK_BYTES) || 4 * 1024 * 1024;
+const STREAM_CHUNK_BYTES = Number(process.env.STREAM_CHUNK_BYTES) || 8 * 1024 * 1024;
 const DOWNLOAD_CHUNK_BYTES = Number(process.env.DOWNLOAD_CHUNK_BYTES) || 8 * 1024 * 1024;
 const UPSTREAM_CONNECT_TIMEOUT_MS = Number(process.env.UPSTREAM_CONNECT_TIMEOUT_MS) || 20 * 1000;
 const UPSTREAM_CHUNK_IDLE_TIMEOUT_MS = Number(process.env.UPSTREAM_CHUNK_IDLE_TIMEOUT_MS) || 20 * 1000;

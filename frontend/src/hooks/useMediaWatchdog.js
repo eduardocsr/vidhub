@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-const INITIAL_LOAD_TIMEOUT_MS = 24000;
+const INITIAL_LOAD_TIMEOUT_MS = 12000;
 const STALL_THRESHOLD_MS = 4500;
 const WATCHDOG_POLL_MS = 1000;
 const MAX_CONSECUTIVE_RETRIES = 3;
@@ -465,10 +465,13 @@ export function useMediaWatchdog({
     runRecoveryStep('manual', true);
   }, [runRecoveryStep]);
 
+  const isUserPaused = useCallback(() => userPausedRef.current, []);
+
   return {
     recoveryState,
     retryAttempt,
     maxRetries: MAX_CONSECUTIVE_RETRIES,
+    isUserPaused,
     markUserPause,
     markUserPlay,
     onMediaWaiting,

@@ -817,7 +817,13 @@ export default function PlayerView({
           setIsPlaying(true);
           watchdog.onMediaPlaying();
         }}
-        onCanPlay={() => setBuffering(false)}
+        onCanPlay={(e) => {
+          setBuffering(false);
+          const el = e.currentTarget;
+          if (mode === 'audio' && el.paused && !watchdog.isUserPaused()) {
+            el.play().then(() => setIsPlaying(true)).catch(() => {});
+          }
+        }}
         onPlay={() => {
           setIsPlaying(true);
           watchdog.markUserPlay();
@@ -978,7 +984,13 @@ export default function PlayerView({
                       setIsPlaying(true);
                       watchdog.onMediaPlaying();
                     }}
-                    onCanPlay={() => setBuffering(false)}
+                    onCanPlay={(e) => {
+                      setBuffering(false);
+                      const el = e.currentTarget;
+                      if (mode === 'video' && !bgHandoffRef.current && el.paused && !watchdog.isUserPaused()) {
+                        el.play().then(() => setIsPlaying(true)).catch(() => {});
+                      }
+                    }}
                     onPlay={() => {
                       lastActivePlayAtRef.current = Date.now();
                       setIsPlaying(true);
