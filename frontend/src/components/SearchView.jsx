@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Search as SearchIcon, Loader2, X } from 'lucide-react';
+import { Search as SearchIcon, Loader2, X, Mic, MicOff } from 'lucide-react';
 import { CompactVideoRow } from './VideoCard';
 import { extractYoutubeId, getChannelKey } from '../utils/format';
 
@@ -25,7 +25,82 @@ export default function SearchView({
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
   const [searchedOnce, setSearchedOnce] = useState(false);
+  const [listening, setListening] = useState(false);
   const lastExecutedRef = useRef('');
+  const recognitionRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try { recognitionRef.current.stop(); } catch {}
+      }
+    };
+  }, []);
+
+  const toggleVoiceSearch = () => {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      showToast('Tu navegador no soporta búsqueda por voz');
+      return;
+    }
+
+    if (listening && recognitionRef.current) {
+      try { recognitionRef.current.stop(); } catch {}
+      setListening(false);
+      return;
+    }
+
+    try {
+      const rec = new SpeechRec();
+      rec.lang = navigator.language || 'es-ES';
+      rec.interimResults = true;
+      rec.continuous = false;
+      rec.maxAlternatives = 1;
+      recognitionRef.current = rec;
+
+      rec.onstart = () => {
+        setListening(true);
+        showToast('Escuchando... di el cantante o canción');
+      };
+
+      rec.onresult = (event) => {
+        let transcript = '';
+        let isFinal = false;
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          transcript += event.results[i][0].transcript;
+          if (event.results[i].isFinal) isFinal = true;
+        }
+        const clean = transcript.trim();
+        if (clean) {
+          setQuery(clean);
+          if (isFinal) {
+            setListening(false);
+            executeSearch(clean, subTab);
+          }
+        }
+      };
+
+      rec.onerror = (event) => {
+        setListening(false);
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          showToast('Permiso de micrófono denegado (requiere HTTPS o flag seguro en Chrome)');
+        } else if (event.error === 'no-speech') {
+          showToast('No se detectó voz, intenta hablar más cerca');
+        } else if (event.error !== 'aborted') {
+          showToast('No se pudo activar el micrófono');
+        }
+      };
+
+      rec.onend = () => {
+        setListening(false);
+      };
+
+      rec.start();
+    } catch {
+      setListening(false);
+      showToast('No se pudo iniciar la búsqueda por voz');
+    }
+  };
 
   const executeSearch = async (rawQ, activeSub = subTab) => {
     const trimmed = String(rawQ || '').trim();
@@ -139,7 +214,11 @@ export default function SearchView({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar videos, cantantes o pegar enlace de YouTube..."
+            placeholder={
+              listening
+                ? 'Escuchando... di el cantante o canción'
+                : 'Buscar videos, cantantes o pegar enlace de YouTube...'
+            }
           />
           {query && (
             <button
@@ -157,6 +236,22 @@ export default function SearchView({
               <X size={15} />
             </button>
           )}
+          <button
+            type="button"
+            onClick={toggleVoiceSearch}
+            className="icon-action-btn"
+            style={{
+              width: 34,
+              height: 34,
+              background: listening ? 'var(--accent)' : 'var(--bg-elevated)',
+              color: listening ? '#ffffff' : 'var(--text-primary)',
+              flexShrink: 0,
+            }}
+            title={listening ? 'Detener micrófono' : 'Buscar por voz'}
+            aria-label="Buscar por voz"
+          >
+            {listening ? <MicOff size={16} /> : <Mic size={16} />}
+          </button>
           <button
             type="submit"
             disabled={loading || !query.trim()}
