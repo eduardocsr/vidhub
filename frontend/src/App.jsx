@@ -16,13 +16,19 @@ import {
   removeOfflineMedia,
 } from './services/offlineDb';
 
-const HOME_FILTERS = [
-  { label: 'Todo', query: 'tecnologia programacion musica' },
+const BASE_HOME_FILTERS = [
+  { label: 'Para ti', query: null, isPersonalized: true },
   { label: 'Sin ver', query: null },
   { label: 'Música', query: 'exitos musica latina acustico lofi' },
   { label: 'Cursos', query: 'curso completo español programacion arquitectura' },
   { label: 'IA & Dev', query: 'inteligencia artificial desarrollo software nodejs' },
 ];
+
+function capitalizePill(text) {
+  const s = String(text || '').trim();
+  if (!s) return '';
+  return s.charAt(0).toUpperCase() + s.slice(1, 24);
+}
 
 const DEFAULT_COLLECTIONS = [
   { id: 'col-cursos', name: 'Cursos & Tutoriales', items: [] },
@@ -50,7 +56,7 @@ export default function App() {
   const [updatingEngine, setUpdatingEngine] = useState(false);
 
   const [activeTab, setActiveTab] = useState('home'); // 'home' | 'search' | 'channels' | 'library'
-  const [homeFilter, setHomeFilter] = useState('Todo');
+  const [homeFilter, setHomeFilter] = useState('Para ti');
   const [homeVideos, setHomeVideos] = useState([]);
   const [loadingHome, setLoadingHome] = useState(false);
   const feedCacheRef = useRef({});
@@ -61,6 +67,7 @@ export default function App() {
   const [followedChannels, setFollowedChannels] = useState(() => readLocal('vidhub_channels', DEFAULT_CHANNELS));
   const [notes, setNotes] = useState(() => readLocal('vidhub_notes', []));
   const [history, setHistory] = useState(() => readLocal('vidhub_history', []));
+  const [searchHistory, setSearchHistory] = useState(() => readLocal('vidhub_searches', []));
   const [watchedMap, setWatchedMap] = useState(() => readLocal('vidhub_watched', {}));
   const [sponsorBlock, setSponsorBlock] = useState(() => readLocal('vidhub_sponsorblock', true));
   const [autoPlayNext, setAutoPlayNext] = useState(() => readLocal('vidhub_autoplay', true));
@@ -116,6 +123,7 @@ export default function App() {
   useEffect(() => { localStorage.setItem('vidhub_channels', JSON.stringify(followedChannels)); }, [followedChannels]);
   useEffect(() => { localStorage.setItem('vidhub_notes', JSON.stringify(notes)); }, [notes]);
   useEffect(() => { localStorage.setItem('vidhub_history', JSON.stringify(history)); }, [history]);
+  useEffect(() => { localStorage.setItem('vidhub_searches', JSON.stringify(searchHistory)); }, [searchHistory]);
   useEffect(() => { localStorage.setItem('vidhub_watched', JSON.stringify(watchedMap)); }, [watchedMap]);
   useEffect(() => { localStorage.setItem('vidhub_sponsorblock', JSON.stringify(sponsorBlock)); }, [sponsorBlock]);
   useEffect(() => { localStorage.setItem('vidhub_autoplay', JSON.stringify(autoPlayNext)); }, [autoPlayNext]);
@@ -130,6 +138,7 @@ export default function App() {
     if (Array.isArray(d.followedChannels)) setFollowedChannels(d.followedChannels);
     if (Array.isArray(d.notes)) setNotes(d.notes);
     if (Array.isArray(d.history)) setHistory(d.history);
+    if (Array.isArray(d.searchHistory)) setSearchHistory(d.searchHistory);
     if (d.watchedMap && typeof d.watchedMap === 'object') setWatchedMap(d.watchedMap);
     if (d.updatedAt) lastSyncedAtRef.current = d.updatedAt;
   }, []);
@@ -147,7 +156,7 @@ export default function App() {
         } else {
           // Subir copia inicial local al servidor para estrenar library.json sin perder datos actuales
           api.saveLibrary(
-            { favorites, collections, followedChannels, notes, history, watchedMap },
+            { favorites, collections, followedChannels, notes, history, searchHistory, watchedMap },
             serverUrl
           ).then((r) => {
             if (r?.updatedAt) lastSyncedAtRef.current = r.updatedAt;
@@ -187,7 +196,7 @@ export default function App() {
     const timer = setTimeout(() => {
       api
         .saveLibrary(
-          { favorites, collections, followedChannels, notes, history, watchedMap },
+          { favorites, collections, followedChannels, notes, history, searchHistory, watchedMap },
           serverUrl
         )
         .then((r) => {
@@ -196,7 +205,7 @@ export default function App() {
         .catch(() => {});
     }, 1000);
     return () => clearTimeout(timer);
-  }, [favorites, collections, followedChannels, notes, history, watchedMap, serverUrl]);
+  }, [favorites, collections, followedChannels, notes, history, searchHistory, watchedMap, serverUrl]);
 
   // Cargar descargas offline guardadas en IndexedDB
   const refreshOfflineList = useCallback(() => {
@@ -225,13 +234,112 @@ export default function App() {
     return () => clearInterval(interval);
   }, [checkBackendHealth, serverUrl]);
 
-  // Cargar feed de Inicio por categoría
-  const loadHomeCategory = useCallback(async (filterLabel, baseUrl = serverUrl) => {
-    const found = HOME_FILTERS.find((f) => f.label === filterLabel);
-    const queryToUse = found?.query || HOME_FILTERS[0].query;
+  // Registrar cada búsqueda real del usuario para adaptar Inicio ("Para ti") con recomendaciones relacionadas
+  const handleRecordSearch = useCallback((term) => {
+    const clean = String(term || '').trim();
+    if (clean.length < 2) return;
+    setSearchHistory((prev) => {
+      const next = [clean, ...prev.filter((t) => t.toLowerCase() !== clean.toLowerCase())].slice(0, 12);
+      return next;
+    });
+  }, []);
 
-    if (feedCacheRef.current[`${baseUrl}::${queryToUse}`]) {
-      setHomeVideos(feedCacheRef.current[`${baseUrl}::${queryToUse}`]);
+  // Construir chips dinámicos de Inicio (Para ti + Sin ver + últimas 4 búsquedas + categorías base)
+  const homeFilters = React.useMemo(() => {
+    const baseLabels = new Set(BASE_HOME_FILTERS.map((f) => f.label.toLowerCase()));
+    const dynamicPills = searchHistory
+      .filter((term) => !baseLabels.has(term.toLowerCase()))
+      .slice(0, 4)
+      .map((term) => ({
+        label: capitalizePill(term),
+        query: `${term} canciones mix relacionados`,
+        isDynamicSearch: true,
+      }));
+    return [
+      BASE_HOME_FILTERS[0], // Para ti
+      BASE_HOME_FILTERS[1], // Sin ver
+      ...dynamicPills,
+      ...BASE_HOME_FILTERS.slice(2),
+    ];
+  }, [searchHistory]);
+
+  // Semillas personalizadas basadas en las búsquedas recientes y artistas reproducidos
+  const personalizedSeedsKey = React.useMemo(() => {
+    const seeds = [];
+    for (const s of searchHistory) {
+      if (seeds.length >= 2) break;
+      seeds.push(s);
+    }
+    if (seeds.length < 2) {
+      for (const h of history) {
+        if (seeds.length >= 2) break;
+        const ch = (h?.channel || '').trim();
+        if (ch && !seeds.some((x) => x.toLowerCase() === ch.toLowerCase())) {
+          seeds.push(ch);
+        }
+      }
+    }
+    return seeds.join('||');
+  }, [searchHistory, history]);
+
+  // Cargar feed de Inicio personalizado o por categoría
+  const loadHomeCategory = useCallback(async (filterLabel, baseUrl = serverUrl) => {
+    const found = homeFilters.find((f) => f.label === filterLabel);
+
+    if (filterLabel === 'Para ti' || found?.isPersonalized) {
+      const seeds = personalizedSeedsKey ? personalizedSeedsKey.split('||').filter(Boolean) : [];
+      const cacheKey = `${baseUrl}::parati::${personalizedSeedsKey || 'default'}`;
+      if (feedCacheRef.current[cacheKey]) {
+        setHomeVideos(feedCacheRef.current[cacheKey]);
+        return;
+      }
+
+      setLoadingHome(true);
+      try {
+        let combined = [];
+        if (seeds.length === 0) {
+          const res = await api.search('exitos musica latina programacion tendencias', baseUrl);
+          combined = Array.isArray(res.results) ? res.results : [];
+        } else {
+          // Consultar hasta 2 gustos recientes en paralelo y mezclar recomendaciones intercaladas sin duplicados
+          const queries =
+            seeds.length === 1
+              ? [seeds[0], `${seeds[0]} mix relacionados`]
+              : [seeds[0], `${seeds[1]} mix relacionados`];
+
+          const responses = await Promise.allSettled(queries.map((q) => api.search(q, baseUrl)));
+          const lists = responses
+            .filter((r) => r.status === 'fulfilled' && Array.isArray(r.value?.results))
+            .map((r) => r.value.results);
+
+          const seen = new Set();
+          const maxLen = Math.max(0, ...lists.map((l) => l.length));
+          for (let i = 0; i < maxLen; i += 1) {
+            for (const l of lists) {
+              const item = l[i];
+              if (item && item.id && !seen.has(item.id)) {
+                seen.add(item.id);
+                combined.push(item);
+              }
+            }
+          }
+        }
+
+        feedCacheRef.current[cacheKey] = combined;
+        setHomeVideos(combined);
+      } catch {
+        // Si el motor aún está apagado, se mostrará aviso amigable
+      } finally {
+        setLoadingHome(false);
+      }
+      return;
+    }
+
+    const queryToUse = found?.query || 'exitos musica latina acustico lofi';
+    const cacheKey = `${baseUrl}::${queryToUse}`;
+
+    if (feedCacheRef.current[cacheKey]) {
+      setHomeVideos(feedCacheRef.current[cacheKey]);
       return;
     }
 
@@ -239,20 +347,20 @@ export default function App() {
     try {
       const res = await api.search(queryToUse, baseUrl);
       const list = Array.isArray(res.results) ? res.results : [];
-      feedCacheRef.current[`${baseUrl}::${queryToUse}`] = list;
+      feedCacheRef.current[cacheKey] = list;
       setHomeVideos(list);
     } catch {
       // Si el motor aún está apagado, se mostrará aviso amigable
     } finally {
       setLoadingHome(false);
     }
-  }, [serverUrl]);
+  }, [serverUrl, homeFilters, personalizedSeedsKey]);
 
   useEffect(() => {
     if (homeFilter !== 'Sin ver') {
       loadHomeCategory(homeFilter, serverUrl);
     }
-  }, [homeFilter, serverUrl, loadHomeCategory]);
+  }, [homeFilter, serverUrl, personalizedSeedsKey, loadHomeCategory]);
 
   // Temporizador de apagado automático
   useEffect(() => {
@@ -768,7 +876,7 @@ export default function App() {
             {activeTab === 'home' && (
               <div>
                 <div className="pills-row">
-                  {HOME_FILTERS.map((f) => (
+                  {homeFilters.map((f) => (
                     <button
                       key={f.label}
                       onClick={() => setHomeFilter(f.label)}
@@ -831,10 +939,10 @@ export default function App() {
                         : `Asegúrate de que el backend esté activo en ${serverUrl} o configura la IP Tailscale de tu Android.`}
                     </p>
                     <button
-                      onClick={() => (health?.status === 'ok' ? setHomeFilter('Todo') : setSettingsOpen(true))}
+                      onClick={() => (health?.status === 'ok' ? setHomeFilter('Para ti') : setSettingsOpen(true))}
                       className="btn-primary"
                     >
-                      {health?.status === 'ok' ? 'Ver Todo' : 'Abrir Ajustes del motor'}
+                      {health?.status === 'ok' ? 'Ver Para ti' : 'Abrir Ajustes del motor'}
                     </button>
                   </div>
                 )}
@@ -854,6 +962,7 @@ export default function App() {
                 onOpenCollectionPicker={setCollectionTargetVideo}
                 onOpenChannel={handleOpenChannel}
                 onToggleFollowChannel={handleToggleFollowChannel}
+                onRecordSearch={handleRecordSearch}
                 initialQuery={quickSearchSeed}
                 showToast={showToast}
               />

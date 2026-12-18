@@ -16,6 +16,7 @@ export default function SearchView({
   onOpenCollectionPicker,
   onOpenChannel,
   onToggleFollowChannel,
+  onRecordSearch,
   initialQuery = '',
   showToast,
 }) {
@@ -39,6 +40,9 @@ export default function SearchView({
 
     const cacheKey = `${activeSub}::${trimmed.toLowerCase()}`;
     lastExecutedRef.current = cacheKey;
+    if (onRecordSearch && trimmed.length >= 2) {
+      onRecordSearch(trimmed);
+    }
 
     setLoading(true);
     setSearchedOnce(true);
