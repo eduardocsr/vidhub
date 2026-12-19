@@ -41,6 +41,23 @@ public class MainActivity extends BridgeActivity {
         }
 
         requestRecommendedRuntimePermissions();
+        handleVoiceTriggerIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleVoiceTriggerIntent(intent);
+    }
+
+    private void handleVoiceTriggerIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (Intent.ACTION_VOICE_COMMAND.equals(action)
+            || Intent.ACTION_ASSIST.equals(action)) {
+            triggerVoiceDictationFromHardwareKey();
+        }
     }
 
     private void requestRecommendedRuntimePermissions() {
@@ -70,6 +87,13 @@ public class MainActivity extends BridgeActivity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
+        if (event.getAction() == KeyEvent.ACTION_DOWN
+            && event.getRepeatCount() == 0
+            && (code == KeyEvent.KEYCODE_VOICE_ASSIST || code == KeyEvent.KEYCODE_ASSIST)) {
+            if (triggerVoiceDictationFromHardwareKey()) {
+                return true;
+            }
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN
             && event.getRepeatCount() == 0
             && (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN)) {

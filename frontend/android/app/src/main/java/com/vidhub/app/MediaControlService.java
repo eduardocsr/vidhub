@@ -122,6 +122,10 @@ public class MediaControlService extends Service {
                         && keyEvent.getAction() == KeyEvent.ACTION_DOWN
                         && keyEvent.getRepeatCount() == 0) {
                         int kc = keyEvent.getKeyCode();
+                        if (kc == KeyEvent.KEYCODE_VOICE_ASSIST || kc == KeyEvent.KEYCODE_ASSIST) {
+                            launchVoiceCaptureFromIntercom();
+                            return true;
+                        }
                         if (kc == KeyEvent.KEYCODE_MEDIA_NEXT) {
                             handleNextButtonTap();
                             return true;
