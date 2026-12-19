@@ -177,7 +177,7 @@ public class MediaControlService extends Service {
      */
     private void handleNextButtonTap() {
         long now = System.currentTimeMillis();
-        if (now - lastNextTapAtMs <= 650L) {
+        if (now - lastNextTapAtMs <= 750L) {
             lastNextTapAtMs = 0L;
             if (pendingSingleNextRunnable != null) {
                 mainHandler.removeCallbacks(pendingSingleNextRunnable);
@@ -193,7 +193,7 @@ public class MediaControlService extends Service {
                 pendingSingleNextRunnable = null;
                 dispatchAction("next", -1);
             };
-            mainHandler.postDelayed(pendingSingleNextRunnable, 480L);
+            mainHandler.postDelayed(pendingSingleNextRunnable, 500L);
         }
     }
 

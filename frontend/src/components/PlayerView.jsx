@@ -103,6 +103,8 @@ export default function PlayerView({
   const explicitUserPausedRef = useRef(false);
   const lastVideoInteractAtRef = useRef(0);
   const audioUnlockedRef = useRef(false);
+  const lastNextTrackTapRef = useRef(0);
+  const pendingNextTrackTimerRef = useRef(null);
   const hdOffsetRef = useRef(0);
   const bgPreloadTimerRef = useRef(null);
   const lastMediaPosSyncRef = useRef(0);
@@ -739,13 +741,48 @@ export default function PlayerView({
           mediaHandlersRef.current.seekTo?.(details.seekTime);
         }
       });
-      navigator.mediaSession.setActionHandler('nexttrack', hasNext ? () => mediaHandlersRef.current.next?.() : null);
+      navigator.mediaSession.setActionHandler(
+        'nexttrack',
+        hasNext || isNativeVoiceAvailable()
+          ? () => {
+              if (!isNativeVoiceAvailable()) {
+                mediaHandlersRef.current.next?.();
+                return;
+              }
+              const now = Date.now();
+              if (now - lastNextTrackTapRef.current <= 750) {
+                // 2 toques rápidos en "+" del intercomunicador -> abrir micrófono del casco sin cambiar de canción
+                lastNextTrackTapRef.current = 0;
+                if (pendingNextTrackTimerRef.current) {
+                  clearTimeout(pendingNextTrackTimerRef.current);
+                  pendingNextTrackTimerRef.current = null;
+                }
+                nativeVoice.captureOnce().catch(() => {});
+              } else {
+                lastNextTrackTapRef.current = now;
+                if (pendingNextTrackTimerRef.current) {
+                  clearTimeout(pendingNextTrackTimerRef.current);
+                }
+                pendingNextTrackTimerRef.current = setTimeout(() => {
+                  pendingNextTrackTimerRef.current = null;
+                  if (hasNext) {
+                    mediaHandlersRef.current.next?.();
+                  }
+                }, 500);
+              }
+            }
+          : null
+      );
       navigator.mediaSession.setActionHandler('previoustrack', hasPrev ? () => mediaHandlersRef.current.prev?.() : null);
     } catch {
       // Algunos navegadores restringen handlers parciales
     }
 
     return () => {
+      if (pendingNextTrackTimerRef.current) {
+        clearTimeout(pendingNextTrackTimerRef.current);
+        pendingNextTrackTimerRef.current = null;
+      }
       try {
         if (!videoData?.id && 'mediaSession' in navigator) {
           navigator.mediaSession.playbackState = 'none';
