@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Mic, Play, Pause, SkipBack, SkipForward, X, Radio, Bike } from 'lucide-react';
+import { Mic, Play, Pause, SkipBack, SkipForward, X, Radio, Bike, Bluetooth } from 'lucide-react';
 
 /**
  * Modo Moto XXL: interfaz de alto contraste con botones gigantes diseñada para
@@ -20,9 +20,11 @@ export default function MotoModeOverlay({
   voiceContinuousActive,
   voiceModelLoading,
   voiceMicSource = '',
+  alwaysUseBtMic = false,
   voiceLiveTranscript,
   onTapSpeak,
   onToggleContinuous,
+  onToggleAlwaysUseBtMic,
 }) {
   const wakeLockRef = useRef(null);
 
@@ -125,8 +127,8 @@ export default function MotoModeOverlay({
                 : `${voiceMicSource === 'bt' ? 'Mic: Casco BT' : 'Mic: Teléfono'} · Di el nombre de la canción...`
               : voiceContinuousActive
                 ? voiceLiveTranscript
-                  ? `Último comando: “${voiceLiveTranscript}”`
-                  : 'Voz activa · Di "pausar", "reproducir", "siguiente" o "buscar"'
+                  ? `${voiceMicSource === 'bt' ? 'Mic: Casco BT · ' : ''}Último comando: “${voiceLiveTranscript}”`
+                  : `${voiceMicSource === 'bt' ? 'Mic: Casco BT' : 'Mic: Teléfono'} · Di "pausar", "reproducir", "siguiente" o "buscar"`
                 : 'Toca el botón gigante para hablar (baja la música al 3%)'}
         </span>
       </div>
@@ -141,7 +143,7 @@ export default function MotoModeOverlay({
         <small>
           {voiceCapturing
             ? 'Música al 3% · Habla por el casco o el teléfono'
-            : 'O haz doble clic en Vol+/Vol- o en el botón del intercomunicador'}
+            : 'O haz doble clic rápido en Vol+/Vol- del celular'}
         </small>
       </button>
 
@@ -182,6 +184,46 @@ export default function MotoModeOverlay({
           <span className="ios-switch-knob" />
         </span>
       </div>
+
+      {/* Interruptor opcional: usar micrófono del casco Bluetooth siempre */}
+      {nativeVoiceSupported && typeof onToggleAlwaysUseBtMic === 'function' && (
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={onToggleAlwaysUseBtMic}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onToggleAlwaysUseBtMic();
+            }
+          }}
+          className="moto-continuous-card"
+          style={{ cursor: 'pointer' }}
+          aria-label="Usar micrófono del casco Bluetooth siempre"
+          aria-pressed={alwaysUseBtMic}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+            <Bluetooth size={20} style={{ color: alwaysUseBtMic ? 'var(--accent)' : 'var(--text-secondary)', flexShrink: 0 }} />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: '0.92rem', fontWeight: 800 }}>
+                Micrófono del casco siempre activo
+              </div>
+              <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', marginTop: 2 }}>
+                {alwaysUseBtMic
+                  ? 'Activo · Habla directo al casco sin tocar nada (audio modo llamada)'
+                  : 'Apagado · Música en Stereo HD; casco se abre al tocar Hablar o Vol+ x2'}
+              </div>
+            </div>
+          </div>
+          <span
+            className={`ios-switch ${alwaysUseBtMic ? 'on' : ''}`}
+            aria-hidden="true"
+            style={{ flexShrink: 0 }}
+          >
+            <span className="ios-switch-knob" />
+          </span>
+        </div>
+      )}
 
       {/* Controles XXL de reproducción para guantes */}
       <div className="moto-controls-grid">

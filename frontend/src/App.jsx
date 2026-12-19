@@ -765,12 +765,14 @@ export default function App() {
     voiceContinuousActive,
     voiceModelLoading,
     voiceMicSource,
+    alwaysUseBtMic,
     handsFreeActive,
     handsFreeListening,
     handsFreeLastHeard,
     toggleHandsFree,
     triggerCaptureOnce,
     toggleContinuousMode,
+    toggleAlwaysUseBtMic,
   } = useHandsFreeVoice({
     onCommand: handleVoiceCommand,
     onSessionEnd: ({ executed }) => {
@@ -1763,9 +1765,11 @@ export default function App() {
             voiceContinuousActive={voiceContinuousActive}
             voiceModelLoading={voiceModelLoading}
             voiceMicSource={voiceMicSource}
+            alwaysUseBtMic={alwaysUseBtMic}
             voiceLiveTranscript={handsFreeLastHeard}
             onTapSpeak={triggerCaptureOnce}
             onToggleContinuous={toggleContinuousMode}
+            onToggleAlwaysUseBtMic={toggleAlwaysUseBtMic}
           />
         </Suspense>
       )}

@@ -64,9 +64,10 @@ public class VoiceWakeService extends Service {
     private static final String CHANNEL_ID = "vidhub_voice_channel";
     private static final int NOTIFICATION_ID = 4102;
     private static final int SAMPLE_RATE = 16000;
-    private static final long COMMAND_WINDOW_MS = 6500L;
+    private static final long COMMAND_WINDOW_MS = 7500L;
     private static final long ECHO_SETTLE_MS = 220L;
-    private static final long BT_SCO_SETTLE_MS = 420L;
+    private static final long BT_SCO_HANDSHAKE_TIMEOUT_MS = 1200L;
+    private static final long BT_SCO_SETTLE_MS = 240L;
     private static final long AUDIO_FOCUS_SETTLE_MS = 240L;
     private static final long COMMAND_COOLDOWN_MS = 1600L;
     private static final String MODEL_ASSET_DIR = "model-es";
@@ -75,6 +76,7 @@ public class VoiceWakeService extends Service {
     public static final String ACTION_START_CONTINUOUS = "com.vidhub.app.VOICE_START_CONTINUOUS";
     public static final String ACTION_CAPTURE_ONCE = "com.vidhub.app.VOICE_CAPTURE_ONCE";
     public static final String ACTION_STOP = "com.vidhub.app.VOICE_STOP";
+    public static final String EXTRA_ALWAYS_USE_BT_MIC = "always_use_bt_mic";
 
     private static final String CLOSED_COMMAND_GRAMMAR = "["
         + "\"habilitar sonido\", \"activar sonido\", \"habilitar voz\", \"activar voz\", "
@@ -101,6 +103,7 @@ public class VoiceWakeService extends Service {
     private static volatile boolean continuousActive = false;
     private static volatile boolean capturingCommand = false;
     private static volatile boolean modelReady = false;
+    private static volatile boolean alwaysUseBtMic = false;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -135,6 +138,10 @@ public class VoiceWakeService extends Service {
 
     public static boolean isModelReady() {
         return modelReady;
+    }
+
+    public static boolean isAlwaysUseBtMic() {
+        return alwaysUseBtMic;
     }
 
     private void emit(String type, String text) {
@@ -181,17 +188,26 @@ public class VoiceWakeService extends Service {
         }
 
         if (ACTION_START_CONTINUOUS.equals(action)) {
+            if (intent != null && intent.hasExtra(EXTRA_ALWAYS_USE_BT_MIC)) {
+                alwaysUseBtMic = intent.getBooleanExtra(EXTRA_ALWAYS_USE_BT_MIC, false);
+            }
             continuousActive = true;
             stopAfterSingleCapture = false;
             capturingCommand = false;
             googleDictationPending.set(false);
             googleDictationRunning.set(false);
             useBtInProcessDictation.set(false);
-            closeBluetoothMic();
+            if (!alwaysUseBtMic) {
+                closeBluetoothMic();
+            }
             captureDeadlineMs = 0L;
             captureReadyAtMs = 0L;
             pendingRecognizerReset.set(true);
-            startForegroundWithType(buildNotification("Voz activa · Di \"pausar\", \"reproducir\", \"siguiente\" o \"buscar\""));
+            startForegroundWithType(buildNotification(
+                alwaysUseBtMic
+                    ? "Micrófono del casco activo · Di \"pausar\", \"siguiente\" o \"buscar\""
+                    : "Voz activa · Di \"pausar\", \"reproducir\", \"siguiente\" o \"buscar\""
+            ));
             ensureWorkerRunning();
             emit("state", "continuous");
         } else if (ACTION_CAPTURE_ONCE.equals(action)) {
@@ -213,28 +229,58 @@ public class VoiceWakeService extends Service {
         return continuousActive ? START_STICKY : START_NOT_STICKY;
     }
 
-    private boolean isBluetoothHeadsetAvailable() {
+    private boolean hasBluetoothPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
+                == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    @Nullable
+    private AudioDeviceInfo findBluetoothInputDevice(AudioManager am) {
+        if (am == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null;
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
-                    != PackageManager.PERMISSION_GRANTED) {
-                    return false;
+            AudioDeviceInfo[] inputs = am.getDevices(AudioManager.GET_DEVICES_INPUTS);
+            for (AudioDeviceInfo dev : inputs) {
+                int type = dev.getType();
+                if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    || type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                    return dev;
                 }
             }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    @Nullable
+    private AudioDeviceInfo findBluetoothCommDevice(AudioManager am) {
+        if (am == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null;
+        try {
+            java.util.List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+            for (AudioDeviceInfo dev : devices) {
+                int type = dev.getType();
+                if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    || type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                    return dev;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private boolean isBluetoothHeadsetAvailable() {
+        try {
+            if (!hasBluetoothPermission()) return false;
             AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return false;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                java.util.List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
-                for (AudioDeviceInfo dev : devices) {
-                    int type = dev.getType();
-                    if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                        || type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
-                        return true;
-                    }
-                }
-                return false;
+                return findBluetoothCommDevice(am) != null || findBluetoothInputDevice(am) != null;
             }
-            return am.isBluetoothScoAvailableOffCall() && am.isBluetoothA2dpOn();
+            return findBluetoothInputDevice(am) != null
+                || (am.isBluetoothScoAvailableOffCall() && am.isBluetoothA2dpOn());
         } catch (Throwable ignored) {
             return false;
         }
@@ -272,47 +318,52 @@ public class VoiceWakeService extends Service {
     }
 
     /**
-     * Abre temporalmente el micrófono Bluetooth del intercomunicador del casco (SCO/BLE)
-     * SOLO durante los 5-6 segundos de dictado para escucharte sin viento ni ruido de motor.
-     * Devuelve true si se enrutó a Bluetooth (para dar ~420ms de enlace SCO).
+     * Abre el micrófono Bluetooth del intercomunicador del casco (SCO/BLE) y espera el handshake real
+     * antes de crear AudioRecord (en Samsung/Android 12+ abrir AudioRecord antes de que enlace SCO
+     * hace que Android grabe desde el micrófono interno del celular).
      */
     private boolean openBluetoothMicIfConnected() {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
-                    != PackageManager.PERMISSION_GRANTED) {
-                    return false;
-                }
-            }
+            if (!hasBluetoothPermission()) return false;
             AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return false;
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                java.util.List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
-                AudioDeviceInfo btDevice = null;
-                for (AudioDeviceInfo dev : devices) {
-                    int type = dev.getType();
-                    if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                        || type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
-                        btDevice = dev;
-                        break;
-                    }
-                }
+                AudioDeviceInfo btDevice = findBluetoothCommDevice(am);
                 if (btDevice != null) {
                     am.setMode(AudioManager.MODE_IN_COMMUNICATION);
                     boolean ok = am.setCommunicationDevice(btDevice);
                     if (ok) {
                         btMicRouted.set(true);
-                        Log.i(TAG, "Micrófono Bluetooth del casco activado temporalmente (API 31+)");
+                        long deadline = System.currentTimeMillis() + BT_SCO_HANDSHAKE_TIMEOUT_MS;
+                        while (System.currentTimeMillis() < deadline && running.get()) {
+                            AudioDeviceInfo active = am.getCommunicationDevice();
+                            if (active != null && (active.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                                || active.getType() == AudioDeviceInfo.TYPE_BLE_HEADSET)) {
+                                break;
+                            }
+                            try { Thread.sleep(50); } catch (InterruptedException ie) { break; }
+                        }
+                        // Margen breve para que el chip del casco termine de cambiar de A2DP a SCO
+                        try { Thread.sleep(180); } catch (InterruptedException ignored) {}
+                        Log.i(TAG, "Micrófono Bluetooth del casco enlazado (API 31+): " + btDevice.getProductName());
                         return true;
                     }
                 }
-            } else if (am.isBluetoothScoAvailableOffCall()) {
+            }
+
+            if (am.isBluetoothScoAvailableOffCall()) {
                 am.setMode(AudioManager.MODE_IN_COMMUNICATION);
                 am.startBluetoothSco();
                 am.setBluetoothScoOn(true);
                 btMicRouted.set(true);
-                Log.i(TAG, "Micrófono Bluetooth SCO activado temporalmente");
+                long deadline = System.currentTimeMillis() + BT_SCO_HANDSHAKE_TIMEOUT_MS;
+                while (System.currentTimeMillis() < deadline && running.get()) {
+                    if (am.isBluetoothScoOn()) break;
+                    try { Thread.sleep(50); } catch (InterruptedException ie) { break; }
+                }
+                try { Thread.sleep(180); } catch (InterruptedException ignored) {}
+                Log.i(TAG, "Micrófono Bluetooth SCO activado (fallback clásico)");
                 return true;
             }
         } catch (Throwable err) {
@@ -331,9 +382,11 @@ public class VoiceWakeService extends Service {
             if (am == null) return;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 am.clearCommunicationDevice();
-            } else {
+            }
+            try {
                 am.setBluetoothScoOn(false);
                 am.stopBluetoothSco();
+            } catch (Throwable ignored) {
             }
             am.setMode(AudioManager.MODE_NORMAL);
             Log.i(TAG, "Bluetooth restaurado a modo Música Estéreo HD (A2DP)");
@@ -511,12 +564,15 @@ public class VoiceWakeService extends Service {
         }
     }
 
-    private AudioRecord createRecorder(int bufferSize, boolean preferCommunication) {
-        int[] sources = preferCommunication
+    private AudioRecord createRecorder(int bufferSize, boolean preferBtMic) {
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        AudioDeviceInfo btInput = preferBtMic ? findBluetoothInputDevice(am) : null;
+
+        int[] sources = preferBtMic
             ? new int[] {
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                MediaRecorder.AudioSource.MIC
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION
             }
             : new int[] {
                 MediaRecorder.AudioSource.VOICE_RECOGNITION,
@@ -534,6 +590,10 @@ public class VoiceWakeService extends Service {
                     bufferSize
                 );
                 if (candidate.getState() == AudioRecord.STATE_INITIALIZED) {
+                    if (btInput != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        boolean prefOk = candidate.setPreferredDevice(btInput);
+                        Log.i(TAG, "setPreferredDevice(" + btInput.getProductName() + ")=" + prefOk);
+                    }
                     return candidate;
                 }
                 candidate.release();
@@ -610,8 +670,9 @@ public class VoiceWakeService extends Service {
                     continue;
                 }
 
-                // Determinar si en esta iteración debemos usar micrófono Bluetooth del casco (Fase 2 BT) o del teléfono (Fase 1)
-                boolean wantBtMic = capturingCommand && useBtInProcessDictation.get();
+                // Determinar si debemos usar micrófono Bluetooth del casco (Fase 2 BT o modo casco continuo)
+                boolean wantBtMic = (capturingCommand && useBtInProcessDictation.get())
+                    || (continuousActive && alwaysUseBtMic && isBluetoothHeadsetAvailable());
                 if (wantBtMic && !recorderBoundToBt) {
                     if (recorder != null) {
                         try { recorder.stop(); } catch (Throwable ignored) {}
@@ -620,8 +681,13 @@ public class VoiceWakeService extends Service {
                     }
                     if (aec != null) { try { aec.release(); } catch (Throwable ignored) {} aec = null; }
                     if (ns != null) { try { ns.release(); } catch (Throwable ignored) {} ns = null; }
-                    openBluetoothMicIfConnected();
-                    recorderBoundToBt = true;
+                    boolean btOpened = openBluetoothMicIfConnected();
+                    recorderBoundToBt = btOpened;
+                    if (capturingCommand) {
+                        long afterHandshake = System.currentTimeMillis();
+                        captureReadyAtMs = afterHandshake + BT_SCO_SETTLE_MS;
+                        captureDeadlineMs = afterHandshake + BT_SCO_SETTLE_MS + COMMAND_WINDOW_MS;
+                    }
                 } else if (!wantBtMic && recorderBoundToBt) {
                     if (recorder != null) {
                         try { recorder.stop(); } catch (Throwable ignored) {}
@@ -636,26 +702,45 @@ public class VoiceWakeService extends Service {
 
                 // Asegurar AudioRecord abierto para Vosk (Fase 1 o Fase 2 in-process BT/offline)
                 if (recorder == null) {
-                    recorder = createRecorder(bufferSize, wantBtMic);
+                    recorder = createRecorder(bufferSize, recorderBoundToBt);
                     if (recorder == null) {
                         emit("error", "No se pudo inicializar el micrófono del dispositivo.");
                         break;
                     }
-                    int sessionId = recorder.getAudioSessionId();
-                    try {
-                        if (AcousticEchoCanceler.isAvailable()) {
-                            aec = AcousticEchoCanceler.create(sessionId);
-                            if (aec != null) aec.setEnabled(true);
+                    // En micrófono del teléfono aplicar AEC/NS; en casco BT no (el intercom ya tiene DSP/CVC propio)
+                    if (!recorderBoundToBt) {
+                        int sessionId = recorder.getAudioSessionId();
+                        try {
+                            if (AcousticEchoCanceler.isAvailable()) {
+                                aec = AcousticEchoCanceler.create(sessionId);
+                                if (aec != null) aec.setEnabled(true);
+                            }
+                            if (NoiseSuppressor.isAvailable()) {
+                                ns = NoiseSuppressor.create(sessionId);
+                                if (ns != null) ns.setEnabled(true);
+                            }
+                        } catch (Throwable ignored) {
                         }
-                        if (NoiseSuppressor.isAvailable()) {
-                            ns = NoiseSuppressor.create(sessionId);
-                            if (ns != null) ns.setEnabled(true);
-                        }
-                    } catch (Throwable ignored) {
                     }
                     commandRecognizer.reset();
                     dictationRecognizer.reset();
                     recorder.startRecording();
+
+                    // Verificar a qué micrófono enrutó realmente Android e informar a la UI
+                    boolean actuallyBt = recorderBoundToBt;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        try {
+                            AudioDeviceInfo routed = recorder.getRoutedDevice();
+                            if (routed != null) {
+                                int rType = routed.getType();
+                                actuallyBt = (rType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                                    || rType == AudioDeviceInfo.TYPE_BLE_HEADSET);
+                                Log.i(TAG, "AudioRecord enrutado realmente a: " + routed.getProductName() + " (type=" + rType + ")");
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    emit("micRoute", actuallyBt ? "bt" : "phone");
                 }
 
                 if (pendingRecognizerReset.compareAndSet(true, false)) {
@@ -683,7 +768,7 @@ public class VoiceWakeService extends Service {
                         lastPartialInCapture = "";
                         dictationRecognizer.reset();
                         commandRecognizer.reset();
-                        if (recorderBoundToBt) {
+                        if (recorderBoundToBt && !(continuousActive && alwaysUseBtMic)) {
                             try { recorder.stop(); } catch (Throwable ignored) {}
                             try { recorder.release(); } catch (Throwable ignored) {}
                             recorder = null;
@@ -712,7 +797,7 @@ public class VoiceWakeService extends Service {
                             lastPartialInCapture = "";
                             dictationRecognizer.reset();
                             commandRecognizer.reset();
-                            if (recorderBoundToBt) {
+                            if (recorderBoundToBt && !(continuousActive && alwaysUseBtMic)) {
                                 try { recorder.stop(); } catch (Throwable ignored) {}
                                 try { recorder.release(); } catch (Throwable ignored) {}
                                 recorder = null;
@@ -765,6 +850,7 @@ public class VoiceWakeService extends Service {
             if (dictationRecognizer != null) {
                 try { dictationRecognizer.close(); } catch (Throwable ignored) {}
             }
+            closeBluetoothMic();
             releaseWakeLock();
             if (!continuousActive && !googleDictationRunning.get()) {
                 stopSelf();

@@ -32,11 +32,13 @@ export const nativeVoice = {
     return VidHubVoice.getStatus();
   },
 
-  async startContinuous() {
+  async startContinuous(options = {}) {
     if (!isNativeVoiceAvailable()) {
       throw new Error('Plugin nativo de voz no disponible en navegador.');
     }
-    return VidHubVoice.startContinuous();
+    return VidHubVoice.startContinuous({
+      alwaysUseBtMic: Boolean(options?.alwaysUseBtMic),
+    });
   },
 
   async stopContinuous() {

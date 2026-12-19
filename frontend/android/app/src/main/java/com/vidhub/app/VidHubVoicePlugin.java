@@ -3,8 +3,10 @@ package com.vidhub.app;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Build;
 
+import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
 import com.getcapacitor.JSObject;
@@ -25,6 +27,7 @@ import com.getcapacitor.annotation.PermissionCallback;
 public class VidHubVoicePlugin extends Plugin {
     private static volatile VidHubVoicePlugin activeInstance = null;
     private String pendingAction = null;
+    private boolean pendingAlwaysUseBtMic = false;
 
     public static void notifyPipModeChanged(boolean active) {
         VidHubVoicePlugin inst = activeInstance;
@@ -76,17 +79,21 @@ public class VidHubVoicePlugin extends Plugin {
         res.put("continuous", VoiceWakeService.isContinuousActive());
         res.put("capturing", VoiceWakeService.isCapturingCommand());
         res.put("modelReady", VoiceWakeService.isModelReady());
+        res.put("alwaysUseBtMic", VoiceWakeService.isAlwaysUseBtMic());
         call.resolve(res);
     }
 
     @PluginMethod
     public void startContinuous(PluginCall call) {
+        boolean alwaysUseBtMic = Boolean.TRUE.equals(call.getBoolean("alwaysUseBtMic", false));
+        ensureBluetoothPermissionPrompted();
         if (getPermissionState("microphone") != PermissionState.GRANTED) {
             pendingAction = VoiceWakeService.ACTION_START_CONTINUOUS;
+            pendingAlwaysUseBtMic = alwaysUseBtMic;
             requestPermissionForAlias("microphone", call, "microphonePermsCallback");
             return;
         }
-        launchVoiceService(VoiceWakeService.ACTION_START_CONTINUOUS);
+        launchVoiceService(VoiceWakeService.ACTION_START_CONTINUOUS, alwaysUseBtMic);
         JSObject res = new JSObject();
         res.put("started", true);
         call.resolve(res);
@@ -94,12 +101,14 @@ public class VidHubVoicePlugin extends Plugin {
 
     @PluginMethod
     public void captureOnce(PluginCall call) {
+        ensureBluetoothPermissionPrompted();
         if (getPermissionState("microphone") != PermissionState.GRANTED) {
             pendingAction = VoiceWakeService.ACTION_CAPTURE_ONCE;
+            pendingAlwaysUseBtMic = false;
             requestPermissionForAlias("microphone", call, "microphonePermsCallback");
             return;
         }
-        launchVoiceService(VoiceWakeService.ACTION_CAPTURE_ONCE);
+        launchVoiceService(VoiceWakeService.ACTION_CAPTURE_ONCE, false);
         JSObject res = new JSObject();
         res.put("capturing", true);
         call.resolve(res);
@@ -172,16 +181,35 @@ public class VidHubVoicePlugin extends Plugin {
             return;
         }
         String action = pendingAction != null ? pendingAction : VoiceWakeService.ACTION_START_CONTINUOUS;
+        boolean useBt = pendingAlwaysUseBtMic;
         pendingAction = null;
-        launchVoiceService(action);
+        pendingAlwaysUseBtMic = false;
+        launchVoiceService(action, useBt);
         JSObject res = new JSObject();
         res.put("started", true);
         call.resolve(res);
     }
 
-    private void launchVoiceService(String action) {
+    private void ensureBluetoothPermissionPrompted() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+        Activity activity = getActivity();
+        if (activity == null) return;
+        if (ContextCompat.checkSelfPermission(activity, Manifest.permission.BLUETOOTH_CONNECT)
+            != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(
+                activity,
+                new String[] { Manifest.permission.BLUETOOTH_CONNECT },
+                4202
+            );
+        }
+    }
+
+    private void launchVoiceService(String action, boolean alwaysUseBtMic) {
         Intent intent = new Intent(getContext(), VoiceWakeService.class);
         intent.setAction(action);
+        if (VoiceWakeService.ACTION_START_CONTINUOUS.equals(action)) {
+            intent.putExtra(VoiceWakeService.EXTRA_ALWAYS_USE_BT_MIC, alwaysUseBtMic);
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             ContextCompat.startForegroundService(getContext(), intent);
         } else {

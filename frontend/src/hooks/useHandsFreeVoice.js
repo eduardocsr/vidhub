@@ -136,6 +136,15 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
   const [listening, setListening] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState('');
   const [micSource, setMicSource] = useState(''); // '' | 'bt' | 'phone'
+  const [alwaysUseBtMic, setAlwaysUseBtMic] = useState(() => {
+    try {
+      return localStorage.getItem('vidhub_always_bt_mic') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const alwaysUseBtMicRef = useRef(alwaysUseBtMic);
+  alwaysUseBtMicRef.current = alwaysUseBtMic;
 
   const recognitionRef = useRef(null);
   const listenTimeoutRef = useRef(null);
@@ -217,6 +226,11 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
           setCapturing(true);
           setMicSource(text === 'bt' ? 'bt' : 'phone');
           setLiveTranscript('');
+          return;
+        }
+
+        if (type === 'micRoute') {
+          setMicSource(text === 'bt' ? 'bt' : 'phone');
           return;
         }
 
@@ -405,11 +419,15 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
         if (showToastRef.current) showToastRef.current('Escucha continua desactivada');
       } else {
         setModelLoading(true);
-        await nativeVoice.startContinuous();
+        await nativeVoice.startContinuous({ alwaysUseBtMic: alwaysUseBtMicRef.current });
         continuousRef.current = true;
         setContinuousActive(true);
         if (showToastRef.current) {
-          showToastRef.current('Modo Moto activo · Di "VidHub..." o "habilitar sonido"');
+          showToastRef.current(
+            alwaysUseBtMicRef.current
+              ? 'Micrófono del casco activo · Di "pausar", "siguiente" o "buscar"'
+              : 'Voz activa · Di "pausar", "reproducir", "siguiente" o "buscar"'
+          );
         }
       }
     } catch (err) {
@@ -613,17 +631,42 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
     };
   }, [clearTimers, destroyWebRecognition]);
 
+  const toggleAlwaysUseBtMic = useCallback(async () => {
+    const next = !alwaysUseBtMicRef.current;
+    alwaysUseBtMicRef.current = next;
+    setAlwaysUseBtMic(next);
+    try {
+      localStorage.setItem('vidhub_always_bt_mic', next ? '1' : '0');
+    } catch {}
+
+    if (nativeSupported && continuousRef.current) {
+      try {
+        await nativeVoice.startContinuous({ alwaysUseBtMic: next });
+      } catch {}
+    }
+
+    if (showToastRef.current) {
+      showToastRef.current(
+        next
+          ? 'Micrófono del casco siempre activo (modo llamada Bluetooth)'
+          : 'Micrófono del casco solo al dictar (música en Stereo HD)'
+      );
+    }
+  }, [nativeSupported]);
+
   return {
     nativeVoiceSupported: nativeSupported,
     voiceCapturing: capturing,
     voiceContinuousActive: continuousActive,
     voiceModelLoading: modelLoading,
     voiceMicSource: micSource,
+    alwaysUseBtMic,
     handsFreeActive: capturing || continuousActive,
     handsFreeListening: listening,
     handsFreeLastHeard: liveTranscript,
     toggleHandsFree,
     triggerCaptureOnce,
     toggleContinuousMode,
+    toggleAlwaysUseBtMic,
   };
 }
