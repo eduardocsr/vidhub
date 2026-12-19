@@ -1,12 +1,13 @@
+import { Capacitor } from '@capacitor/core';
+
 const STORAGE_KEY = 'vidhub_server_url';
 
 export function isNativeCapacitorApp() {
-  return Boolean(
-    typeof window !== 'undefined' &&
-      window.Capacitor &&
-      typeof window.Capacitor.isNativePlatform === 'function' &&
-      window.Capacitor.isNativePlatform()
-  );
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
 }
 
 export function hasSavedServerUrl() {

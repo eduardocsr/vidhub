@@ -1,58 +1,60 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
 /**
- * Puente limpio hacia el plugin nativo `VidHubVoice` (Capacitor Android + Vosk offline).
+ * Puente oficial Capacitor 6 hacia el plugin nativo `VidHubVoice` (Android + Vosk offline).
  * En navegador web / PWA devuelve `false` en `isNativeVoiceAvailable()` sin lanzar errores.
  */
+const VidHubVoice = registerPlugin('VidHubVoice');
 
 export function isNativeAndroidApp() {
-  return Boolean(
-    typeof window !== 'undefined' &&
-      window.Capacitor &&
-      typeof window.Capacitor.isNativePlatform === 'function' &&
-      window.Capacitor.isNativePlatform()
-  );
-}
-
-export function getNativeVoicePlugin() {
-  if (!isNativeAndroidApp()) return null;
-  return window.Capacitor?.Plugins?.VidHubVoice || null;
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
 }
 
 export function isNativeVoiceAvailable() {
-  return Boolean(getNativeVoicePlugin());
+  try {
+    return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('VidHubVoice');
+  } catch {
+    return false;
+  }
 }
 
 export const nativeVoice = {
   isAvailable: isNativeVoiceAvailable,
 
   async getStatus() {
-    const plugin = getNativeVoicePlugin();
-    if (!plugin) return { native: false, continuous: false, capturing: false, modelReady: false };
-    return plugin.getStatus();
+    if (!isNativeVoiceAvailable()) {
+      return { native: false, continuous: false, capturing: false, modelReady: false };
+    }
+    return VidHubVoice.getStatus();
   },
 
   async startContinuous() {
-    const plugin = getNativeVoicePlugin();
-    if (!plugin) throw new Error('Plugin nativo de voz no disponible en navegador.');
-    return plugin.startContinuous();
+    if (!isNativeVoiceAvailable()) {
+      throw new Error('Plugin nativo de voz no disponible en navegador.');
+    }
+    return VidHubVoice.startContinuous();
   },
 
   async stopContinuous() {
-    const plugin = getNativeVoicePlugin();
-    if (!plugin) return { stopped: true };
-    return plugin.stopContinuous();
+    if (!isNativeVoiceAvailable()) return { stopped: true };
+    return VidHubVoice.stopContinuous();
   },
 
   async captureOnce() {
-    const plugin = getNativeVoicePlugin();
-    if (!plugin) throw new Error('Plugin nativo de voz no disponible en navegador.');
-    return plugin.captureOnce();
+    if (!isNativeVoiceAvailable()) {
+      throw new Error('Plugin nativo de voz no disponible en navegador.');
+    }
+    return VidHubVoice.captureOnce();
   },
 
   async addListener(callback) {
-    const plugin = getNativeVoicePlugin();
-    if (!plugin || typeof plugin.addListener !== 'function') {
+    if (!isNativeVoiceAvailable()) {
       return { remove: async () => {} };
     }
-    return plugin.addListener('voiceEvent', callback);
+    return VidHubVoice.addListener('voiceEvent', callback);
   },
 };
