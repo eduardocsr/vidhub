@@ -798,7 +798,7 @@ function prefetchVideos(ids = [], { priority = false } = {}) {
 }
 
 /**
- * Importa hasta 50 videos de una playlist pública de YouTube a partir de su URL o parámetro `list=`.
+ * Importa hasta 50 videos de una playlist pública o Mix/Radio (list=RD...) de YouTube.
  */
 async function getPlaylistVideos(rawInput) {
   const trimmed = String(rawInput || '').trim();
@@ -809,9 +809,11 @@ async function getPlaylistVideos(rawInput) {
   }
 
   let listId = null;
+  let videoIdParam = null;
   try {
     const parsed = new URL(trimmed);
     listId = parsed.searchParams.get('list');
+    videoIdParam = parsed.searchParams.get('v');
   } catch {
     if (/^[a-zA-Z0-9_-]{10,64}$/.test(trimmed)) {
       listId = trimmed;
@@ -824,29 +826,98 @@ async function getPlaylistVideos(rawInput) {
     throw err;
   }
 
-  const playlistUrl = `https://www.youtube.com/playlist?list=${listId}`;
-  const { stdout } = await runCommand('yt-dlp', [
+  const isRadioMix = /^RD/i.test(listId);
+  let seedVideoId = isValidYoutubeId(videoIdParam) ? videoIdParam : null;
+  if (!seedVideoId && isRadioMix) {
+    const rdMatch = /^RD(?:AMVM|MM)?([a-zA-Z0-9_-]{11})$/i.exec(listId);
+    if (rdMatch && isValidYoutubeId(rdMatch[1])) {
+      seedVideoId = rdMatch[1];
+    }
+  }
+
+  // En YouTube, las listas Mix/Radio (list=RD...) no cargan con /playlist?list=, requieren /watch?v=...&list=
+  const playlistUrl =
+    isRadioMix && seedVideoId
+      ? `https://www.youtube.com/watch?v=${seedVideoId}&list=${listId}`
+      : `https://www.youtube.com/playlist?list=${listId}`;
+
+  const ytdlpArgs = [
     playlistUrl,
+    '--yes-playlist',
     '--flat-playlist',
     '--playlist-end',
-    '50',
+    isRadioMix ? '30' : '50',
     ...OPTIONAL_IPV4_FLAGS,
     '-J',
     '--no-warnings',
-  ]);
+  ];
 
-  const data = JSON.parse(stdout);
-  const entries = Array.isArray(data.entries) ? data.entries : [];
-  const videos = entries
-    .filter((entry) => entry && entry.id)
-    .slice(0, 50)
-    .map((entry) => mapVideoSummary(entry));
+  try {
+    const { stdout } = await runCommand('yt-dlp', ytdlpArgs);
+    const data = JSON.parse(stdout);
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    const videos = entries
+      .filter((entry) => entry && entry.id && isValidYoutubeId(entry.id))
+      .slice(0, 50)
+      .map((entry) => mapVideoSummary(entry));
+
+    if (videos.length > 0) {
+      return {
+        id: data.id || listId,
+        title: data.title || (isRadioMix ? 'Mix de YouTube' : 'Playlist importada'),
+        count: videos.length,
+        videos,
+      };
+    }
+  } catch (err) {
+    if (!seedVideoId) {
+      throw err;
+    }
+    console.warn(`[VidHub Playlist] Mix ${listId} falló con yt-dlp, usando fallback desde video semilla ${seedVideoId}: ${err.message}`);
+  }
+
+  // Fallback inteligente para Mixes dinámicos (RD...) si YouTube restringe el Mix sin cookies:
+  // carga el video semilla y arma un Mix automático con temas relacionados.
+  if (seedVideoId) {
+    const seed = await getVideoDetails(seedVideoId);
+    const seedSummary = {
+      id: seed.id,
+      title: seed.title,
+      channel: seed.channel,
+      channelHandle: seed.channelHandle || null,
+      channelId: seed.channelId || null,
+      duration: seed.duration || 0,
+      views: seed.views || 0,
+      thumbnail: seed.thumbnail || `https://i.ytimg.com/vi/${seed.id}/hqdefault.jpg`,
+    };
+    const searchSeed = `${seed.channel || ''} ${seed.title || ''}`.trim().slice(0, 70);
+    let related = [];
+    try {
+      related = await searchVideos(searchSeed, 15);
+    } catch {
+      related = [];
+    }
+    const seen = new Set([seedSummary.id]);
+    const mixVideos = [seedSummary];
+    for (const item of related) {
+      if (item?.id && isValidYoutubeId(item.id) && !seen.has(item.id)) {
+        seen.add(item.id);
+        mixVideos.push(item);
+      }
+    }
+    return {
+      id: listId,
+      title: `Mix · ${seed.title || 'YouTube'}`,
+      count: mixVideos.length,
+      videos: mixVideos,
+    };
+  }
 
   return {
-    id: data.id || listId,
-    title: data.title || 'Playlist importada',
-    count: videos.length,
-    videos,
+    id: listId,
+    title: 'Playlist importada',
+    count: 0,
+    videos: [],
   };
 }
 
