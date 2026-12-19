@@ -70,6 +70,8 @@ public class MediaControlService extends Service {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private long lastHeadsetHookAtMs = 0L;
     private Runnable pendingSingleTapRunnable = null;
+    private long lastNextTapAtMs = 0L;
+    private Runnable pendingSingleNextRunnable = null;
 
     private String currentTitle = "VidHub";
     private String currentArtist = "VidHub Personal";
@@ -99,7 +101,7 @@ public class MediaControlService extends Service {
 
             @Override
             public void onSkipToNext() {
-                dispatchAction("next", -1);
+                handleNextButtonTap();
             }
 
             @Override
@@ -120,6 +122,10 @@ public class MediaControlService extends Service {
                         && keyEvent.getAction() == KeyEvent.ACTION_DOWN
                         && keyEvent.getRepeatCount() == 0) {
                         int kc = keyEvent.getKeyCode();
+                        if (kc == KeyEvent.KEYCODE_MEDIA_NEXT) {
+                            handleNextButtonTap();
+                            return true;
+                        }
                         if (kc == KeyEvent.KEYCODE_HEADSETHOOK
                             || kc == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
                             || kc == KeyEvent.KEYCODE_MEDIA_PLAY
@@ -161,6 +167,34 @@ public class MediaControlService extends Service {
             }
         });
         mediaSession.setActive(true);
+    }
+
+    /**
+     * Botón "+" (Siguiente) del intercomunicador del casco:
+     * - 1 toque: pasa a la siguiente canción (tras 480ms).
+     * - 2 toques rápidos (<= 650ms): abre el micrófono Bluetooth del casco por 7.5s sin re-marcar llamadas
+     *   y manteniendo la música en Stereo HD el resto del tiempo.
+     */
+    private void handleNextButtonTap() {
+        long now = System.currentTimeMillis();
+        if (now - lastNextTapAtMs <= 650L) {
+            lastNextTapAtMs = 0L;
+            if (pendingSingleNextRunnable != null) {
+                mainHandler.removeCallbacks(pendingSingleNextRunnable);
+                pendingSingleNextRunnable = null;
+            }
+            launchVoiceCaptureFromIntercom();
+        } else {
+            lastNextTapAtMs = now;
+            if (pendingSingleNextRunnable != null) {
+                mainHandler.removeCallbacks(pendingSingleNextRunnable);
+            }
+            pendingSingleNextRunnable = () -> {
+                pendingSingleNextRunnable = null;
+                dispatchAction("next", -1);
+            };
+            mainHandler.postDelayed(pendingSingleNextRunnable, 480L);
+        }
     }
 
     private void launchVoiceCaptureFromIntercom() {
@@ -273,8 +307,8 @@ public class MediaControlService extends Service {
         long actions = PlaybackStateCompat.ACTION_PLAY
             | PlaybackStateCompat.ACTION_PAUSE
             | PlaybackStateCompat.ACTION_PLAY_PAUSE
+            | PlaybackStateCompat.ACTION_SKIP_TO_NEXT
             | PlaybackStateCompat.ACTION_SEEK_TO;
-        if (currentHasNext) actions |= PlaybackStateCompat.ACTION_SKIP_TO_NEXT;
         if (currentHasPrev) actions |= PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS;
 
         int state = currentPlaying
@@ -408,6 +442,14 @@ public class MediaControlService extends Service {
 
     @Override
     public void onDestroy() {
+        if (pendingSingleTapRunnable != null) {
+            mainHandler.removeCallbacks(pendingSingleTapRunnable);
+            pendingSingleTapRunnable = null;
+        }
+        if (pendingSingleNextRunnable != null) {
+            mainHandler.removeCallbacks(pendingSingleNextRunnable);
+            pendingSingleNextRunnable = null;
+        }
         artworkExecutor.shutdownNow();
         if (mediaSession != null) {
             mediaSession.setActive(false);

@@ -143,7 +143,7 @@ export default function MotoModeOverlay({
         <small>
           {voiceCapturing
             ? 'Música al 3% · Habla por el casco o el teléfono'
-            : 'O haz doble clic rápido en Vol+/Vol- del celular'}
+            : 'O haz 2 toques rápidos en + del casco o Vol+ del celular'}
         </small>
       </button>
 
