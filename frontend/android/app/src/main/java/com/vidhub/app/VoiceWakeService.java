@@ -39,15 +39,15 @@ import java.io.OutputStream;
 import java.text.Normalizer;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Servicio en primer plano de VidHub para reconocimiento de voz offline (Vosk en español).
- * - Usa AudioSource.VOICE_RECOGNITION con cancelación de eco y supresión de ruido por hardware,
- *   SIN robar AudioFocus (no pausa la música ni cambia Bluetooth A2DP a calidad de llamada).
- * - Reconoce comandos directos en español ("pausar", "reproducir", "siguiente", "pon ...", "busca ...")
- *   y la frase "habilitar sonido" / "activar sonido" para bajar el volumen al 8% y dictar libremente.
+ * Servicio en primer plano de VidHub con motor Vosk offline en 2 fases (compartiendo el mismo modelo):
+ * - Fase 1 (commandRecognizer con gramática cerrada + [unk]): absorbe letras de música y ruido de fondo,
+ *   detectando limpiamente "pausar", "reproducir", "siguiente", "anterior", "buscar", "cambiar", "habilitar sonido".
+ * - Fase 2 (dictationRecognizer con diccionario completo): al detectar "buscar" / "cambiar" / "habilitar sonido"
+ *   (o tocar el botón), baja la música al 3%, espera 220ms para limpiar el eco del parlante y captura el nombre
+ *   exacto de la canción sin mezcla de música.
  */
 public class VoiceWakeService extends Service {
     private static final String TAG = "VidHubVoiceService";
@@ -55,6 +55,7 @@ public class VoiceWakeService extends Service {
     private static final int NOTIFICATION_ID = 4102;
     private static final int SAMPLE_RATE = 16000;
     private static final long COMMAND_WINDOW_MS = 6500L;
+    private static final long ECHO_SETTLE_MS = 220L;
     private static final long COMMAND_COOLDOWN_MS = 1600L;
     private static final String MODEL_ASSET_DIR = "model-es";
     private static final String MODEL_DEST_DIR = "vosk-model-es-0.42";
@@ -63,29 +64,22 @@ public class VoiceWakeService extends Service {
     public static final String ACTION_CAPTURE_ONCE = "com.vidhub.app.VOICE_CAPTURE_ONCE";
     public static final String ACTION_STOP = "com.vidhub.app.VOICE_STOP";
 
-    // Frases en español real que Vosk reconoce con alta precisión para abrir ventana con volumen atenuado
-    private static final Pattern WAKE_DUCK_PATTERN = Pattern.compile(
-        "(?:^|\\s)(?:habilitar\\s+sonido|activar\\s+sonido|habilitar\\s+voz|activar\\s+voz|escuchame|oye\\s+musica|hola\\s+musica|vid\\s*hub|vidhap|bithub)\\b\\s*(.*)$",
-        Pattern.CASE_INSENSITIVE
+    // Gramática cerrada para Fase 1: absorbe letras de canciones en [unk] y prioriza comandos exactos
+    private static final String CLOSED_COMMAND_GRAMMAR = "["
+        + "\"habilitar sonido\", \"activar sonido\", \"habilitar voz\", \"activar voz\", "
+        + "\"buscar\", \"buscar cancion\", \"buscar video\", \"cambiar\", \"cambiar cancion\", \"poner cancion\", "
+        + "\"pausar\", \"pausa\", \"detener\", \"deten\", "
+        + "\"reproducir\", \"reproduce\", \"continuar\", \"reanudar\", \"seguir\", "
+        + "\"siguiente\", \"otra cancion\", \"anterior\", "
+        + "\"[unk]\""
+        + "]";
+
+    private static final Pattern DICTATION_TRIGGER_PATTERN = Pattern.compile(
+        "^(?:habilitar\\s+sonido|activar\\s+sonido|habilitar\\s+voz|activar\\s+voz|buscar|buscar\\s+cancion|buscar\\s+video|cambiar|cambiar\\s+cancion|poner\\s+cancion)$"
     );
 
-    // Comandos directos de control en español (pueden decirse solos o al final de una frase corta)
-    private static final Pattern DIRECT_PAUSE_PATTERN = Pattern.compile(
-        "^(?:pausa|pausar|pon\\s+pausa|poner\\s+pausa|detener|deten|detente|para|parar|silencio|callate|pausa\\s+musica|pausa\\s+video|pausar\\s+musica|pausar\\s+video)$"
-    );
-    private static final Pattern DIRECT_PLAY_PATTERN = Pattern.compile(
-        "^(?:reproduce|reproducir|continuar|continua|reanudar|reanuda|seguir|sigue|dale\\s+play|pon\\s+play|quita\\s+pausa|quitar\\s+pausa|play|reproducir\\s+musica|reproducir\\s+video|pon\\s+musica)$"
-    );
-    private static final Pattern DIRECT_NEXT_PATTERN = Pattern.compile(
-        "^(?:siguiente|proxima|proximo|siguiente\\s+cancion|siguiente\\s+video|otra\\s+cancion|cambia\\s+cancion|cambiar\\s+cancion|cambia|cambiar|salta|saltar|pasa\\s+cancion|pasar\\s+cancion)$"
-    );
-    private static final Pattern DIRECT_PREV_PATTERN = Pattern.compile(
-        "^(?:anterior|atras|cancion\\s+anterior|video\\s+anterior|regresa|regresar)$"
-    );
-
-    // Comandos directos de búsqueda/reproducción con verbo en español
-    private static final Pattern DIRECT_SEARCH_PATTERN = Pattern.compile(
-        "(?:^|\\s)(?:ponme|pon|poner|reproduce|reproducir|busca|buscar|quiero\\s+escuchar)\\s+([a-z0-9\\s]{2,})$"
+    private static final Pattern DIRECT_CONTROL_PATTERN = Pattern.compile(
+        "^(?:pausar|pausa|detener|deten|reproducir|reproduce|continuar|reanudar|seguir|siguiente|otra\\s+cancion|anterior)$"
     );
 
     public interface EventBridge {
@@ -99,11 +93,11 @@ public class VoiceWakeService extends Service {
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean pendingRecognizerReset = new AtomicBoolean(false);
+    private volatile long captureReadyAtMs = 0L;
     private volatile long captureDeadlineMs = 0L;
     private volatile long lastCommandDispatchedAt = 0L;
     private volatile boolean stopAfterSingleCapture = false;
     private volatile String lastPartialInCapture = "";
-    private volatile String lastEmittedHeard = "";
 
     private Thread workerThread = null;
     private Model voskModel = null;
@@ -168,23 +162,29 @@ public class VoiceWakeService extends Service {
             stopAfterSingleCapture = false;
             capturingCommand = false;
             captureDeadlineMs = 0L;
-            lastEmittedHeard = "";
+            captureReadyAtMs = 0L;
             pendingRecognizerReset.set(true);
-            startForegroundWithType(buildNotification("Voz activa · Di \"pausar\", \"reproducir\", \"pon...\" o \"busca...\""));
+            startForegroundWithType(buildNotification("Voz activa · Di \"pausar\", \"reproducir\", \"siguiente\" o \"buscar\""));
             ensureWorkerRunning();
             emit("state", "continuous");
         } else if (ACTION_CAPTURE_ONCE.equals(action)) {
             stopAfterSingleCapture = !continuousActive;
-            capturingCommand = true;
-            lastPartialInCapture = "";
-            captureDeadlineMs = System.currentTimeMillis() + COMMAND_WINDOW_MS;
+            enterDictationPhase();
             pendingRecognizerReset.set(true);
-            startForegroundWithType(buildNotification("Escuchando comando de voz..."));
+            startForegroundWithType(buildNotification("Música bajada · Di el nombre de la canción..."));
             ensureWorkerRunning();
-            emit("wakeDetected", "");
         }
 
         return continuousActive ? START_STICKY : START_NOT_STICKY;
+    }
+
+    private void enterDictationPhase() {
+        long now = System.currentTimeMillis();
+        capturingCommand = true;
+        lastPartialInCapture = "";
+        captureReadyAtMs = now + ECHO_SETTLE_MS;
+        captureDeadlineMs = now + ECHO_SETTLE_MS + COMMAND_WINDOW_MS;
+        emit("wakeDetected", "");
     }
 
     private void startForegroundWithType(Notification notification) {
@@ -265,7 +265,8 @@ public class VoiceWakeService extends Service {
         AudioRecord recorder = null;
         AcousticEchoCanceler aec = null;
         NoiseSuppressor ns = null;
-        Recognizer recognizer = null;
+        Recognizer commandRecognizer = null;
+        Recognizer dictationRecognizer = null;
 
         try {
             emit("state", "loadingModel");
@@ -309,13 +310,17 @@ public class VoiceWakeService extends Service {
             } catch (Throwable ignored) {
             }
 
-            recognizer = new Recognizer(voskModel, (float) SAMPLE_RATE);
+            // Dos reconocedores compartiendo el mismo modelo: gramática cerrada (Fase 1) + diccionario completo (Fase 2)
+            commandRecognizer = new Recognizer(voskModel, (float) SAMPLE_RATE, CLOSED_COMMAND_GRAMMAR);
+            dictationRecognizer = new Recognizer(voskModel, (float) SAMPLE_RATE);
+
             short[] pcm = new short[2048];
             recorder.startRecording();
 
             while (running.get() && (continuousActive || capturingCommand)) {
                 if (pendingRecognizerReset.compareAndSet(true, false)) {
-                    recognizer.reset();
+                    commandRecognizer.reset();
+                    dictationRecognizer.reset();
                 }
 
                 int read = recorder.read(pcm, 0, pcm.length);
@@ -323,35 +328,66 @@ public class VoiceWakeService extends Service {
                     continue;
                 }
 
-                // Verificar si expiró la ventana de captura con volumen atenuado (6.5s)
-                if (capturingCommand && captureDeadlineMs > 0 && System.currentTimeMillis() > captureDeadlineMs) {
-                    String fallback = lastPartialInCapture.trim();
-                    capturingCommand = false;
-                    captureDeadlineMs = 0L;
-                    lastPartialInCapture = "";
-                    recognizer.reset();
+                long now = System.currentTimeMillis();
 
-                    if (fallback.length() >= 2) {
-                        dispatchCommand(fallback);
-                    } else {
-                        emit("captureEnded", "");
+                if (capturingCommand) {
+                    // Esperar 220ms tras bajar la música al 3% para que no entre eco residual al dictado
+                    if (now < captureReadyAtMs) {
+                        continue;
                     }
-                    if (stopAfterSingleCapture && !continuousActive) {
-                        break;
+
+                    // Verificar si venció la ventana de dictado (6.5s)
+                    if (captureDeadlineMs > 0 && now > captureDeadlineMs) {
+                        String fallback = cleanUnknownTokens(lastPartialInCapture);
+                        capturingCommand = false;
+                        captureDeadlineMs = 0L;
+                        lastPartialInCapture = "";
+                        dictationRecognizer.reset();
+                        commandRecognizer.reset();
+
+                        if (fallback.length() >= 2) {
+                            dispatchCommand(fallback);
+                        } else {
+                            emit("captureEnded", "");
+                        }
+                        if (stopAfterSingleCapture && !continuousActive) {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    boolean isFinal = dictationRecognizer.acceptWaveForm(pcm, read);
+                    if (isFinal) {
+                        String text = cleanUnknownTokens(extractJsonField(dictationRecognizer.getResult(), "text"));
+                        if (text.length() >= 2) {
+                            capturingCommand = false;
+                            captureDeadlineMs = 0L;
+                            lastPartialInCapture = "";
+                            dictationRecognizer.reset();
+                            commandRecognizer.reset();
+                            dispatchCommand(text);
+                            if (stopAfterSingleCapture && !continuousActive) {
+                                break;
+                            }
+                        }
+                    } else {
+                        String partial = cleanUnknownTokens(extractJsonField(dictationRecognizer.getPartialResult(), "partial"));
+                        if (!partial.isEmpty()) {
+                            lastPartialInCapture = partial;
+                            emit("partial", partial);
+                        }
                     }
                     continue;
                 }
 
-                boolean isFinal = recognizer.acceptWaveForm(pcm, read);
+                // FASE 1: Gramática cerrada mientras suena la música (ignora letras como [unk])
+                boolean isFinal = commandRecognizer.acceptWaveForm(pcm, read);
                 if (isFinal) {
-                    String text = extractJsonField(recognizer.getResult(), "text");
-                    handleFinalText(text, recognizer);
-                    if (stopAfterSingleCapture && !continuousActive && !capturingCommand) {
-                        break;
-                    }
+                    String raw = extractJsonField(commandRecognizer.getResult(), "text");
+                    handleClosedGrammarResult(raw, commandRecognizer, dictationRecognizer, true);
                 } else {
-                    String partial = extractJsonField(recognizer.getPartialResult(), "partial");
-                    handlePartialText(partial, recognizer);
+                    String partial = extractJsonField(commandRecognizer.getPartialResult(), "partial");
+                    handleClosedGrammarResult(partial, commandRecognizer, dictationRecognizer, false);
                 }
             }
         } catch (Throwable err) {
@@ -369,12 +405,71 @@ public class VoiceWakeService extends Service {
             if (ns != null) {
                 try { ns.release(); } catch (Throwable ignored) {}
             }
-            if (recognizer != null) {
-                try { recognizer.close(); } catch (Throwable ignored) {}
+            if (commandRecognizer != null) {
+                try { commandRecognizer.close(); } catch (Throwable ignored) {}
+            }
+            if (dictationRecognizer != null) {
+                try { dictationRecognizer.close(); } catch (Throwable ignored) {}
             }
             releaseWakeLock();
             if (!continuousActive) {
                 stopSelf();
+            }
+        }
+    }
+
+    private void handleClosedGrammarResult(
+        String rawText,
+        Recognizer commandRecognizer,
+        Recognizer dictationRecognizer,
+        boolean isFinal
+    ) {
+        String cleaned = cleanUnknownTokens(rawText);
+        if (cleaned.isEmpty()) return;
+
+        String norm = normalize(cleaned);
+        if (norm.isEmpty()) return;
+
+        long now = System.currentTimeMillis();
+        if (now - lastCommandDispatchedAt < COMMAND_COOLDOWN_MS) {
+            return;
+        }
+
+        // 1. Disparador de Fase 2 ("buscar", "cambiar", "habilitar sonido"): baja música al 3% de inmediato
+        if (DICTATION_TRIGGER_PATTERN.matcher(norm).matches()) {
+            commandRecognizer.reset();
+            dictationRecognizer.reset();
+            enterDictationPhase();
+            return;
+        }
+
+        // 2. Comandos de control exactos ("pausar", "reproducir", "siguiente", "anterior")
+        if (DIRECT_CONTROL_PATTERN.matcher(norm).matches()) {
+            commandRecognizer.reset();
+            dispatchCommand(cleaned);
+            return;
+        }
+
+        // Si en final vienen varios tokens con [unk] mezclado, extraer la última frase reconocida válida
+        if (isFinal) {
+            String[] parts = norm.split("\\s+");
+            if (parts.length > 0) {
+                String lastOne = parts[parts.length - 1];
+                String lastTwo = parts.length >= 2 ? parts[parts.length - 2] + " " + lastOne : "";
+                if (DICTATION_TRIGGER_PATTERN.matcher(lastTwo).matches()
+                    || DICTATION_TRIGGER_PATTERN.matcher(lastOne).matches()) {
+                    commandRecognizer.reset();
+                    dictationRecognizer.reset();
+                    enterDictationPhase();
+                    return;
+                }
+                if (DIRECT_CONTROL_PATTERN.matcher(lastTwo).matches()) {
+                    commandRecognizer.reset();
+                    dispatchCommand(lastTwo);
+                } else if (DIRECT_CONTROL_PATTERN.matcher(lastOne).matches()) {
+                    commandRecognizer.reset();
+                    dispatchCommand(lastOne);
+                }
             }
         }
     }
@@ -385,105 +480,15 @@ public class VoiceWakeService extends Service {
             return;
         }
         lastCommandDispatchedAt = now;
-        lastEmittedHeard = "";
         emit("command", commandText);
     }
 
-    private boolean isDirectControl(String norm) {
-        return DIRECT_PAUSE_PATTERN.matcher(norm).matches()
-            || DIRECT_PLAY_PATTERN.matcher(norm).matches()
-            || DIRECT_NEXT_PATTERN.matcher(norm).matches()
-            || DIRECT_PREV_PATTERN.matcher(norm).matches();
-    }
-
-    private void handlePartialText(String partial, Recognizer recognizer) {
-        if (partial == null || partial.isEmpty()) return;
-        String clean = partial.trim();
-
-        if (capturingCommand) {
-            lastPartialInCapture = clean;
-            emit("partial", clean);
-            return;
-        }
-
-        // Mostrar en vivo en la barra lo que Vosk está escuchando para feedback inmediato
-        if (!clean.equals(lastEmittedHeard)) {
-            lastEmittedHeard = clean;
-            emit("heard", clean);
-        }
-
-        String norm = normalize(clean);
-
-        // Si dice "habilitar sonido" / "activar sonido" -> bajar volumen al 8% al instante para dictar limpio
-        Matcher wake = WAKE_DUCK_PATTERN.matcher(norm);
-        if (wake.find()) {
-            String after = wake.group(1) != null ? wake.group(1).trim() : "";
-            if (after.isEmpty()) {
-                capturingCommand = true;
-                lastPartialInCapture = "";
-                captureDeadlineMs = System.currentTimeMillis() + COMMAND_WINDOW_MS;
-                recognizer.reset();
-                emit("wakeDetected", "");
-                return;
-            }
-        }
-
-        // Reacción instantánea SOLO para controles inequívocos (no "reproduce" porque puede seguir el nombre de una canción)
-        if (DIRECT_PAUSE_PATTERN.matcher(norm).matches()
-            || DIRECT_NEXT_PATTERN.matcher(norm).matches()
-            || DIRECT_PREV_PATTERN.matcher(norm).matches()) {
-            recognizer.reset();
-            dispatchCommand(clean);
-        }
-    }
-
-    private void handleFinalText(String text, Recognizer recognizer) {
-        if (text == null || text.trim().isEmpty()) return;
-        String clean = text.trim();
-
-        if (capturingCommand) {
-            capturingCommand = false;
-            captureDeadlineMs = 0L;
-            lastPartialInCapture = "";
-            recognizer.reset();
-            dispatchCommand(clean);
-            return;
-        }
-
-        String norm = normalize(clean);
-        emit("heard", clean);
-
-        // 1. Frase con "habilitar sonido ..." / "activar sonido ..." / "vidhub ..."
-        Matcher wake = WAKE_DUCK_PATTERN.matcher(norm);
-        if (wake.find()) {
-            String after = wake.group(1) != null ? wake.group(1).trim() : "";
-            if (after.length() >= 2) {
-                dispatchCommand(after);
-            } else {
-                capturingCommand = true;
-                lastPartialInCapture = "";
-                captureDeadlineMs = System.currentTimeMillis() + COMMAND_WINDOW_MS;
-                recognizer.reset();
-                emit("wakeDetected", "");
-            }
-            return;
-        }
-
-        // 2. Comandos directos de control ("pausar", "reproducir", "continuar", "siguiente", "anterior")
-        if (isDirectControl(norm)) {
-            dispatchCommand(clean);
-            return;
-        }
-
-        // 3. Comandos directos de búsqueda/reproducción ("pon ...", "busca ...", "reproduce ...")
-        Matcher search = DIRECT_SEARCH_PATTERN.matcher(norm);
-        if (search.find()) {
-            String fullMatch = search.group(0) != null ? search.group(0).trim() : clean;
-            String queryPart = search.group(1) != null ? search.group(1).trim() : "";
-            if (queryPart.length() >= 2) {
-                dispatchCommand(fullMatch);
-            }
-        }
+    private static String cleanUnknownTokens(String text) {
+        if (text == null || text.isEmpty()) return "";
+        return text
+            .replace("[unk]", " ")
+            .replaceAll("\\s+", " ")
+            .trim();
     }
 
     private static String normalize(String input) {

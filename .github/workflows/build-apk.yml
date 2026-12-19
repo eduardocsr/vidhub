@@ -60,6 +60,24 @@ jobs:
         working-directory: frontend
         run: npx cap sync android
 
+      - name: Cache Android debug keystore (consistent signature for in-place updates)
+        id: cache-keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: vidhub-debug-keystore-v1
+
+      - name: Ensure persistent Android debug keystore
+        env:
+          VIDHUB_KEYSTORE_BASE64: ${{ secrets.VIDHUB_KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p ~/.android
+          if [ -n "$VIDHUB_KEYSTORE_BASE64" ]; then
+            echo "$VIDHUB_KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
+          elif [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkey -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=VidHub,O=VidHub,C=PE"
+          fi
+
       - name: Build Android Debug APK
         working-directory: frontend/android
         run: |

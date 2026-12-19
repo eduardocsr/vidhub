@@ -121,12 +121,12 @@ export default function MotoModeOverlay({
             : voiceCapturing
               ? voiceLiveTranscript
                 ? `Escuchando: “${voiceLiveTranscript}”`
-                : 'Habla ahora: di una canción, "pausa" o "siguiente"...'
+                : 'Música bajada · Di el nombre de la canción...'
               : voiceContinuousActive
                 ? voiceLiveTranscript
                   ? `Último comando: “${voiceLiveTranscript}”`
-                  : 'Escuchando en segundo plano · Di "VidHub..." o "habilitar sonido"'
-                : 'Toca el botón gigante para hablar (baja la música automáticamente)'}
+                  : 'Voz activa · Di "pausar", "reproducir", "siguiente" o "buscar"'
+                : 'Toca el botón gigante para hablar (baja la música al 3%)'}
         </span>
       </div>
 
@@ -139,8 +139,8 @@ export default function MotoModeOverlay({
         <span>{voiceCapturing ? 'ESCUCHANDO...' : 'TOCAR PARA HABLAR'}</span>
         <small>
           {voiceCapturing
-            ? 'Música atenuada al 8% · Toca para cancelar'
-            : 'Di cualquier canción, "pausa", "reproduce" o "siguiente"'}
+            ? 'Música bajada al 3% · Toca para cancelar'
+            : 'Di cualquier canción, "pausar", "reproducir" o "siguiente"'}
         </small>
       </button>
 

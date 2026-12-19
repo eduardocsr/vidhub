@@ -379,8 +379,8 @@ export default function PlayerView({
       wasPlayingBeforeVoiceRef.current = Boolean(
         isPlayingRef.current || (activeEl && !activeEl.paused)
       );
-      if (videoEl) videoEl.volume = 0.08;
-      if (audioEl) audioEl.volume = 0.08;
+      if (videoEl) videoEl.volume = 0.03;
+      if (audioEl) audioEl.volume = 0.03;
     } else if (!voiceDucking && prev) {
       if (videoEl) videoEl.volume = 1;
       if (audioEl) audioEl.volume = 1;
@@ -462,7 +462,7 @@ export default function PlayerView({
     const attemptAutoPlay = (el) => {
       if (!el || effectCancelled || explicitUserPausedRef.current) return;
       el.muted = false;
-      el.volume = voiceDuckingRef.current ? 0.08 : 1;
+      el.volume = voiceDuckingRef.current ? 0.03 : 1;
       el.play()
         .then(() => {
           if (!effectCancelled) setIsPlaying(true);
@@ -473,7 +473,7 @@ export default function PlayerView({
           playRetryTimer = setTimeout(() => {
             if (effectCancelled || explicitUserPausedRef.current || !el.paused) return;
             el.muted = false;
-            el.volume = voiceDuckingRef.current ? 0.08 : 1;
+            el.volume = voiceDuckingRef.current ? 0.03 : 1;
             el.play()
               .then(() => {
                 if (!effectCancelled) setIsPlaying(true);
