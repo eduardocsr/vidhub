@@ -139,8 +139,8 @@ export default function MotoModeOverlay({
         <span>{voiceCapturing ? 'ESCUCHANDO...' : 'TOCAR PARA HABLAR'}</span>
         <small>
           {voiceCapturing
-            ? 'Música bajada al 3% · Toca para cancelar'
-            : 'Di cualquier canción, "pausar", "reproducir" o "siguiente"'}
+            ? 'Música al 3% · Habla por el casco o el teléfono'
+            : 'O haz doble clic en Vol+/Vol- o en el botón del intercomunicador'}
         </small>
       </button>
 

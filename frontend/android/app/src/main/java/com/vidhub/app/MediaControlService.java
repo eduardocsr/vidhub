@@ -1,22 +1,28 @@
 package com.vidhub.app;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
+import android.view.KeyEvent;
 
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 import androidx.media.app.NotificationCompat.MediaStyle;
 
 import java.io.InputStream;
@@ -61,6 +67,9 @@ public class MediaControlService extends Service {
 
     private MediaSessionCompat mediaSession;
     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private long lastHeadsetHookAtMs = 0L;
+    private Runnable pendingSingleTapRunnable = null;
 
     private String currentTitle = "VidHub";
     private String currentArtist = "VidHub Personal";
@@ -102,8 +111,58 @@ public class MediaControlService extends Service {
             public void onSeekTo(long pos) {
                 dispatchAction("seekto", pos);
             }
+
+            @Override
+            public boolean onMediaButtonEvent(Intent mediaButtonEvent) {
+                if (mediaButtonEvent != null) {
+                    KeyEvent keyEvent = mediaButtonEvent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+                    if (keyEvent != null
+                        && keyEvent.getAction() == KeyEvent.ACTION_DOWN
+                        && keyEvent.getRepeatCount() == 0) {
+                        int kc = keyEvent.getKeyCode();
+                        if (kc == KeyEvent.KEYCODE_HEADSETHOOK || kc == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                            long now = System.currentTimeMillis();
+                            if (now - lastHeadsetHookAtMs <= 480L) {
+                                // Doble toque rápido en el intercomunicador del casco -> abrir voz Bluetooth
+                                lastHeadsetHookAtMs = 0L;
+                                if (pendingSingleTapRunnable != null) {
+                                    mainHandler.removeCallbacks(pendingSingleTapRunnable);
+                                    pendingSingleTapRunnable = null;
+                                }
+                                launchVoiceCaptureFromIntercom();
+                                return true;
+                            } else {
+                                lastHeadsetHookAtMs = now;
+                                if (pendingSingleTapRunnable != null) {
+                                    mainHandler.removeCallbacks(pendingSingleTapRunnable);
+                                }
+                                pendingSingleTapRunnable = () -> {
+                                    pendingSingleTapRunnable = null;
+                                    dispatchAction(currentPlaying ? "pause" : "play", -1);
+                                };
+                                mainHandler.postDelayed(pendingSingleTapRunnable, 340L);
+                                return true;
+                            }
+                        }
+                    }
+                }
+                return super.onMediaButtonEvent(mediaButtonEvent);
+            }
         });
         mediaSession.setActive(true);
+    }
+
+    private void launchVoiceCaptureFromIntercom() {
+        boolean hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            == PackageManager.PERMISSION_GRANTED;
+        if (!hasMic) return;
+        Intent intent = new Intent(this, VoiceWakeService.class);
+        intent.setAction(VoiceWakeService.ACTION_CAPTURE_ONCE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ContextCompat.startForegroundService(this, intent);
+        } else {
+            startService(intent);
+        }
     }
 
     private void dispatchAction(String action, long seekMs) {

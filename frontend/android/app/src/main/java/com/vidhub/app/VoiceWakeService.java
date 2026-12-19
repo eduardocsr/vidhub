@@ -11,7 +11,9 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.content.res.AssetManager;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
@@ -64,6 +66,7 @@ public class VoiceWakeService extends Service {
     private static final int SAMPLE_RATE = 16000;
     private static final long COMMAND_WINDOW_MS = 6500L;
     private static final long ECHO_SETTLE_MS = 220L;
+    private static final long BT_SCO_SETTLE_MS = 420L;
     private static final long AUDIO_FOCUS_SETTLE_MS = 240L;
     private static final long COMMAND_COOLDOWN_MS = 1600L;
     private static final String MODEL_ASSET_DIR = "model-es";
@@ -104,6 +107,7 @@ public class VoiceWakeService extends Service {
     private final AtomicBoolean pendingRecognizerReset = new AtomicBoolean(false);
     private final AtomicBoolean googleDictationPending = new AtomicBoolean(false);
     private final AtomicBoolean googleDictationRunning = new AtomicBoolean(false);
+    private final AtomicBoolean btMicRouted = new AtomicBoolean(false);
 
     private volatile long captureReadyAtMs = 0L;
     private volatile long captureDeadlineMs = 0L;
@@ -224,12 +228,86 @@ public class VoiceWakeService extends Service {
         emit("wakeDetected", "");
     }
 
+    /**
+     * Abre temporalmente el micrófono Bluetooth del intercomunicador del casco (SCO/BLE)
+     * SOLO durante los 5-6 segundos de dictado para escucharte sin viento ni ruido de motor.
+     * Devuelve true si se enrutó a Bluetooth (para dar ~420ms de enlace SCO).
+     */
+    private boolean openBluetoothMicIfConnected() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
+                    != PackageManager.PERMISSION_GRANTED) {
+                    return false;
+                }
+            }
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return false;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                java.util.List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+                AudioDeviceInfo btDevice = null;
+                for (AudioDeviceInfo dev : devices) {
+                    int type = dev.getType();
+                    if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                        || type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                        btDevice = dev;
+                        break;
+                    }
+                }
+                if (btDevice != null) {
+                    am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                    boolean ok = am.setCommunicationDevice(btDevice);
+                    if (ok) {
+                        btMicRouted.set(true);
+                        Log.i(TAG, "Micrófono Bluetooth del casco activado temporalmente (API 31+)");
+                        return true;
+                    }
+                }
+            } else if (am.isBluetoothScoAvailableOffCall()) {
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                am.startBluetoothSco();
+                am.setBluetoothScoOn(true);
+                btMicRouted.set(true);
+                Log.i(TAG, "Micrófono Bluetooth SCO activado temporalmente");
+                return true;
+            }
+        } catch (Throwable err) {
+            Log.w(TAG, "No se pudo enrutar micrófono Bluetooth, usando micrófono del teléfono", err);
+        }
+        return false;
+    }
+
+    /**
+     * Cierra el micrófono Bluetooth del casco y regresa inmediatamente a música estéreo HD (A2DP).
+     */
+    private void closeBluetoothMic() {
+        if (!btMicRouted.compareAndSet(true, false)) return;
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice();
+            } else {
+                am.setBluetoothScoOn(false);
+                am.stopBluetoothSco();
+            }
+            am.setMode(AudioManager.MODE_NORMAL);
+            Log.i(TAG, "Bluetooth restaurado a modo Música Estéreo HD (A2DP)");
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void scheduleGoogleDictationOnMain() {
         if (!googleDictationRunning.compareAndSet(false, true)) return;
         googleDictationPending.set(false);
 
+        boolean routedBt = openBluetoothMicIfConnected();
+        long startDelay = routedBt ? BT_SCO_SETTLE_MS : ECHO_SETTLE_MS;
+
         mainHandler.postDelayed(() -> {
             if (!capturingCommand || !googleDictationRunning.get()) {
+                closeBluetoothMic();
                 googleDictationRunning.set(false);
                 return;
             }
@@ -298,11 +376,12 @@ public class VoiceWakeService extends Service {
                 Log.w(TAG, "No se pudo abrir Google SpeechRecognizer, usando Vosk offline", err);
                 fallbackToVoskOfflineDictation();
             }
-        }, ECHO_SETTLE_MS);
+        }, startDelay);
     }
 
     private void fallbackToVoskOfflineDictation() {
         destroyGoogleRecognizerOnMain();
+        closeBluetoothMic();
         googleDictationRunning.set(false);
         googleDictationPending.set(false);
         long now = System.currentTimeMillis();
@@ -314,6 +393,7 @@ public class VoiceWakeService extends Service {
 
     private void finishGoogleDictation(String capturedText, boolean silentCancel) {
         destroyGoogleRecognizerSync();
+        closeBluetoothMic();
         capturingCommand = false;
         captureDeadlineMs = 0L;
         lastPartialInCapture = "";
@@ -632,18 +712,23 @@ public class VoiceWakeService extends Service {
             return;
         }
 
-        if (isFinal) {
-            String[] parts = norm.split("\\s+");
-            if (parts.length > 0) {
-                String lastOne = parts[parts.length - 1];
-                String lastTwo = parts.length >= 2 ? parts[parts.length - 2] + " " + lastOne : "";
-                if (DICTATION_TRIGGER_PATTERN.matcher(lastTwo).matches()
-                    || DICTATION_TRIGGER_PATTERN.matcher(lastOne).matches()) {
+        // Detectar disparadores o controles en cualquier parte de la frase (incluyendo parciales, ej. "buscar Maluma")
+        String[] parts = norm.split("\\s+");
+        if (parts.length > 0) {
+            for (int i = 0; i < parts.length; i++) {
+                String one = parts[i];
+                String two = (i + 1 < parts.length) ? (one + " " + parts[i + 1]) : "";
+                if (DICTATION_TRIGGER_PATTERN.matcher(two).matches()
+                    || DICTATION_TRIGGER_PATTERN.matcher(one).matches()) {
                     commandRecognizer.reset();
                     dictationRecognizer.reset();
                     enterDictationPhase();
                     return;
                 }
+            }
+            if (isFinal) {
+                String lastOne = parts[parts.length - 1];
+                String lastTwo = parts.length >= 2 ? parts[parts.length - 2] + " " + lastOne : "";
                 if (DIRECT_CONTROL_PATTERN.matcher(lastTwo).matches()) {
                     commandRecognizer.reset();
                     dispatchCommand(lastTwo);
@@ -803,6 +888,7 @@ public class VoiceWakeService extends Service {
         googleDictationPending.set(false);
         googleDictationRunning.set(false);
         destroyGoogleRecognizerOnMain();
+        closeBluetoothMic();
         if (workerThread != null) {
             workerThread.interrupt();
             workerThread = null;

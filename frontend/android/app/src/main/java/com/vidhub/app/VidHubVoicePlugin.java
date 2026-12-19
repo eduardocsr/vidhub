@@ -35,6 +35,16 @@ public class VidHubVoicePlugin extends Plugin {
         }
     }
 
+    public static void notifyHardwareVoiceTrigger() {
+        VidHubVoicePlugin inst = activeInstance;
+        if (inst != null) {
+            JSObject payload = new JSObject();
+            payload.put("type", "error");
+            payload.put("text", "Concede primero el permiso de micrófono tocando el ícono de voz.");
+            inst.notifyListeners("voiceEvent", payload, true);
+        }
+    }
+
     @Override
     public void load() {
         super.load();
