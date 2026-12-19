@@ -797,6 +797,224 @@ function prefetchVideos(ids = [], { priority = false } = {}) {
   return { queued, queueSize: prefetchQueue.length };
 }
 
+const MIX_CACHE_TTL_MS = 30 * 60 * 1000;
+const MIX_CACHE_MAX_ENTRIES = 60;
+const mixCache = new Map();
+
+function parseDurationTextToSec(text) {
+  if (!text || typeof text !== 'string') return 0;
+  const parts = text.trim().split(':').map((n) => Number(n));
+  if (parts.some((n) => !Number.isFinite(n))) return 0;
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return parts[0] || 0;
+}
+
+function getCachedMix(key) {
+  const entry = mixCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    mixCache.delete(key);
+    return null;
+  }
+  mixCache.delete(key);
+  mixCache.set(key, entry);
+  return entry.data;
+}
+
+function setCachedMix(key, data) {
+  if (mixCache.has(key)) mixCache.delete(key);
+  mixCache.set(key, { data, expiresAt: Date.now() + MIX_CACHE_TTL_MS });
+  while (mixCache.size > MIX_CACHE_MAX_ENTRIES) {
+    const oldest = mixCache.keys().next().value;
+    if (!oldest) break;
+    mixCache.delete(oldest);
+  }
+}
+
+/**
+ * Obtiene el Mix real de YouTube (RD<videoId>) usando el endpoint público InnerTube /youtubei/v1/next
+ * en ~300-500ms sin lanzar yt-dlp ni saturar la CPU de Termux.
+ */
+async function getYouTubeMix(videoId, { listId = null, limit = 25 } = {}) {
+  const cleanId = String(videoId || '').trim();
+  if (!isValidYoutubeId(cleanId)) {
+    const err = new Error('ID de video inválido para generar Mix.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const effectiveListId =
+    listId && /^[a-zA-Z0-9_-]{10,64}$/.test(String(listId).trim())
+      ? String(listId).trim()
+      : `RD${cleanId}`;
+  const cacheKey = `${cleanId}:${effectiveListId}`;
+  const cached = getCachedMix(cacheKey);
+  if (cached) return cached;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch('https://www.youtube.com/youtubei/v1/next?prettyPrint=false', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent':
+          'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+        'Accept-Language': 'es-PE,es;q=0.9',
+      },
+      body: JSON.stringify({
+        videoId: cleanId,
+        playlistId: effectiveListId,
+        context: {
+          client: {
+            clientName: 'WEB',
+            clientVersion: '2.20241120.01.00',
+            hl: 'es',
+            gl: 'PE',
+          },
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(`YouTube Mix respondió HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    const playlistObj = data?.contents?.twoColumnWatchNextResults?.playlist?.playlist;
+    const panelContents = Array.isArray(playlistObj?.contents) ? playlistObj.contents : [];
+    const seen = new Set();
+    const videos = [];
+
+    for (const item of panelContents) {
+      const r = item?.playlistPanelVideoRenderer;
+      const vid = r?.videoId;
+      if (!vid || !isValidYoutubeId(vid) || seen.has(vid)) continue;
+      seen.add(vid);
+      const title =
+        r?.title?.simpleText ||
+        (Array.isArray(r?.title?.runs) ? r.title.runs.map((x) => x.text).join('') : '') ||
+        'Sin título';
+      const channel =
+        r?.shortBylineText?.runs?.[0]?.text ||
+        r?.longBylineText?.runs?.[0]?.text ||
+        'YouTube';
+      const lenText = r?.lengthText?.simpleText || '';
+      videos.push({
+        id: vid,
+        title,
+        channel,
+        channelHandle: null,
+        channelId: r?.shortBylineText?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId || null,
+        duration: parseDurationTextToSec(lenText),
+        views: 0,
+        thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+      });
+      if (videos.length >= limit) break;
+    }
+
+    // Fallback a videos relacionados laterales (compactVideoRenderer) si el panel Mix vino vacío
+    if (videos.length < 3) {
+      const secondary = data?.contents?.twoColumnWatchNextResults?.secondaryResults?.secondaryResults?.results || [];
+      for (const item of secondary) {
+        const c = item?.compactVideoRenderer;
+        const vid = c?.videoId;
+        if (!vid || !isValidYoutubeId(vid) || seen.has(vid)) continue;
+        seen.add(vid);
+        const title =
+          c?.title?.simpleText ||
+          (Array.isArray(c?.title?.runs) ? c.title.runs.map((x) => x.text).join('') : '') ||
+          'Sin título';
+        const channel = c?.shortBylineText?.runs?.[0]?.text || c?.longBylineText?.runs?.[0]?.text || 'YouTube';
+        const lenText = c?.lengthText?.simpleText || '';
+        videos.push({
+          id: vid,
+          title,
+          channel,
+          channelHandle: null,
+          channelId: c?.shortBylineText?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId || null,
+          duration: parseDurationTextToSec(lenText),
+          views: 0,
+          thumbnail: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+        });
+        if (videos.length >= limit) break;
+      }
+    }
+
+    // Construir resumen de artistas distintos (como "Taburete, Dvicio, Mau y Ricky y más")
+    const uniqueArtists = [];
+    const artistSet = new Set();
+    for (const v of videos) {
+      const cleanArtist = String(v.channel || '')
+        .replace(/\s*-\s*Topic$/i, '')
+        .replace(/\s*Oficial$/i, '')
+        .trim();
+      const norm = cleanArtist.toLowerCase();
+      if (cleanArtist && !artistSet.has(norm)) {
+        artistSet.add(norm);
+        uniqueArtists.push(cleanArtist);
+        if (uniqueArtists.length >= 4) break;
+      }
+    }
+
+    const artistsSummary =
+      uniqueArtists.length > 2
+        ? `${uniqueArtists.slice(0, 3).join(', ')} y más`
+        : uniqueArtists.join(', ') || 'Varios artistas';
+
+    const rawTitle = playlistObj?.title || (videos[0]?.title ? `Mix: ${videos[0].title}` : 'Mix de YouTube');
+    const result = {
+      id: effectiveListId,
+      listId: effectiveListId,
+      seedVideoId: cleanId,
+      title: rawTitle,
+      artistsSummary,
+      thumbnail: videos[0]?.thumbnail || `https://i.ytimg.com/vi/${cleanId}/hqdefault.jpg`,
+      count: videos.length,
+      videos,
+    };
+
+    if (videos.length > 0) {
+      setCachedMix(cacheKey, result);
+    }
+    return result;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Genera hasta 4 tarjetas de Mixes personalizados (estilo YouTube) a partir de canciones semilla del usuario.
+ */
+async function getPersonalMixes(seeds = []) {
+  const validSeeds = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(seeds) ? seeds : []) {
+    const id = typeof raw === 'string' ? raw.trim() : String(raw?.id || '').trim();
+    if (!isValidYoutubeId(id) || seen.has(id)) continue;
+    seen.add(id);
+    validSeeds.push(id);
+    if (validSeeds.length >= 4) break;
+  }
+
+  const mixes = [];
+  // Concurrencia suave (2 en paralelo) para no cargar Termux
+  for (let i = 0; i < validSeeds.length; i += 2) {
+    const batch = validSeeds.slice(i, i + 2);
+    const settled = await Promise.allSettled(
+      batch.map((id) => getYouTubeMix(id, { limit: 25 }))
+    );
+    for (const item of settled) {
+      if (item.status === 'fulfilled' && item.value?.videos?.length >= 3) {
+        mixes.push(item.value);
+      }
+    }
+  }
+  return mixes;
+}
+
 /**
  * Importa hasta 50 videos de una playlist pública o Mix/Radio (list=RD...) de YouTube.
  */
@@ -832,6 +1050,24 @@ async function getPlaylistVideos(rawInput) {
     const rdMatch = /^RD(?:AMVM|MM)?([a-zA-Z0-9_-]{11})$/i.exec(listId);
     if (rdMatch && isValidYoutubeId(rdMatch[1])) {
       seedVideoId = rdMatch[1];
+    }
+  }
+
+  // Para Mixes de YouTube (list=RD...), usar primero InnerTube /youtubei/v1/next (real, variado y ~400ms)
+  if (isRadioMix && seedVideoId) {
+    try {
+      const mix = await getYouTubeMix(seedVideoId, { listId, limit: 30 });
+      if (mix?.videos?.length > 0) {
+        return {
+          id: mix.id,
+          title: mix.title,
+          artistsSummary: mix.artistsSummary,
+          count: mix.count,
+          videos: mix.videos,
+        };
+      }
+    } catch (err) {
+      console.warn(`[VidHub Mix] InnerTube falló para ${listId}, probando yt-dlp: ${err.message}`);
     }
   }
 
@@ -963,6 +1199,8 @@ module.exports = {
   searchVideos,
   getChannelVideos,
   getPlaylistVideos,
+  getYouTubeMix,
+  getPersonalMixes,
   getVideoDetails,
   resolveStreamDetails,
   invalidateVideoCache,

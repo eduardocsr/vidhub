@@ -28,6 +28,7 @@ import {
   FileText,
   RefreshCw,
   Bike,
+  Radio,
 } from 'lucide-react';
 import { formatDuration, formatCompactCount, getChannelKey } from '../utils/format';
 import { api, fetchSyncedLyrics } from '../services/api';
@@ -89,6 +90,9 @@ export default function PlayerView({
   voiceRestoreSignal = 0,
   onPlayingChange,
   onOpenMotoMode,
+  onStartMix,
+  mixLoading = false,
+  activeMixTitle = '',
   showToast,
 }) {
   const videoRef = useRef(null);
@@ -1666,6 +1670,26 @@ export default function PlayerView({
                       </button>
                     )}
 
+                    {onStartMix && !videoData?.isLiveTv && !videoData?.isLocalMovie && (
+                      <button
+                        onClick={() => onStartMix(videoData)}
+                        disabled={mixLoading}
+                        className="btn-outline"
+                        style={
+                          activeMixTitle
+                            ? { borderColor: 'var(--accent)', color: 'var(--accent)', background: 'var(--accent-soft)' }
+                            : undefined
+                        }
+                      >
+                        {mixLoading ? (
+                          <Loader2 size={15} style={{ animation: 'spin 1s linear infinite' }} />
+                        ) : (
+                          <Radio size={15} />
+                        )}
+                        <span>{mixLoading ? 'Cargando Mix...' : 'Mix'}</span>
+                      </button>
+                    )}
+
                     <button
                       onClick={() => setLyricsOpen((v) => !v)}
                       className="btn-outline"
@@ -2101,13 +2125,20 @@ export default function PlayerView({
 
                 {relatedVideos.length > 0 && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
-                    <div style={{ fontSize: '0.84rem', fontWeight: 800, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                      A continuación
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <div style={{ fontSize: '0.84rem', fontWeight: 800, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {activeMixTitle ? activeMixTitle : 'A continuación'}
+                      </div>
+                      {activeMixTitle && (
+                        <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--accent)', flexShrink: 0 }}>
+                          Mix YouTube
+                        </span>
+                      )}
                     </div>
                     <div className="compact-list">
                       {relatedVideos
                         .filter((item) => item.id !== videoData?.id)
-                        .slice(0, 8)
+                        .slice(0, 20)
                         .map((item) => (
                           <CompactVideoRow
                             key={item.id}

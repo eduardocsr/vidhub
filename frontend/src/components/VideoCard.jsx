@@ -1,5 +1,5 @@
 import React from 'react';
-import { Heart, ListPlus, Plus, Check, Trash2, Play } from 'lucide-react';
+import { Heart, ListPlus, Plus, Check, Trash2, Play, Radio } from 'lucide-react';
 import { formatDuration, formatCompactCount, getChannelKey } from '../utils/format';
 
 export function VideoCard({
@@ -254,6 +254,47 @@ export function MusicCard({
         >
           <ListPlus size={15} />
         </button>
+      </div>
+    </article>
+  );
+}
+
+/**
+ * Tarjeta estilo YouTube Mix ("Mix: Artista - Canción", badge ((•)) Mix y artistas variados).
+ */
+export function MixCard({ mix, onPlayMix }) {
+  if (!mix) return null;
+  return (
+    <article
+      className="mix-card"
+      onClick={() => onPlayMix && onPlayMix(mix)}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onPlayMix && onPlayMix(mix);
+        }
+      }}
+    >
+      <div className="mix-thumb-wrap">
+        {mix.thumbnail ? (
+          <img src={mix.thumbnail} alt={mix.title} className="mix-thumb-img" loading="lazy" />
+        ) : (
+          <div style={{ width: '100%', height: '100%', background: 'var(--bg-elevated)' }} />
+        )}
+        <div className="mix-thumb-gradient" />
+        <span className="mix-badge">
+          <Radio size={13} />
+          <span>Mix · {mix.count || mix.videos?.length || 25}</span>
+        </span>
+        <span className="mix-play-fab" aria-hidden="true">
+          <Play size={16} fill="#ffffff" />
+        </span>
+      </div>
+      <div className="mix-meta">
+        <div className="mix-title">{mix.title}</div>
+        <div className="mix-artists">{mix.artistsSummary || 'Varios artistas relacionados'}</div>
       </div>
     </article>
   );

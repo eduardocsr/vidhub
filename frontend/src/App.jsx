@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef, useCallback, lazy, Suspense } from 'react';
 import Header from './components/Header';
 import BottomDock from './components/BottomDock';
-import { VideoCard, MusicCard } from './components/VideoCard';
+import { VideoCard, MusicCard, MixCard } from './components/VideoCard';
 import PlayerView from './components/PlayerView';
 import PinLockOverlay from './components/PinLockOverlay';
 import ModeSplash from './components/ModeSplash';
@@ -135,6 +135,11 @@ export default function App() {
   const [currentVideoData, setCurrentVideoData] = useState(null);
   const [playQueue, setPlayQueue] = useState([]);
   const [userQueue, setUserQueue] = useState(() => readLocal('vidhub_user_queue', []));
+  const [personalMixes, setPersonalMixes] = useState([]);
+  const [loadingMixes, setLoadingMixes] = useState(false);
+  const [activeMixTitle, setActiveMixTitle] = useState('');
+  const [mixLoadingForCurrent, setMixLoadingForCurrent] = useState(false);
+  const mixesSeedKeyRef = useRef('');
   const [loadingVideo, setLoadingVideo] = useState(false);
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const [playerMode, setPlayerMode] = useState(() =>
@@ -587,11 +592,105 @@ export default function App() {
     }
   };
 
+  // Cargar Mixes personalizados reales de YouTube basados en historial y favoritos de VidHub
+  useEffect(() => {
+    if (health?.status !== 'ok') return;
+    if (activeTab !== 'home' || appExperience === 'cinema') return;
+    if (homeFilter !== 'Para ti' && homeFilter !== 'Mixes') return;
+
+    const seedIds = [];
+    const seen = new Set();
+    for (const item of [...favorites, ...history]) {
+      const id = item?.id;
+      if (id && isValidYoutubeId(id) && !seen.has(id)) {
+        seen.add(id);
+        seedIds.push(id);
+        if (seedIds.length >= 4) break;
+      }
+    }
+    if (seedIds.length === 0) {
+      seedIds.push('5MZ74YxWt10', 'kJQP7kiw5Fk', 'OPf0YbXqDm0');
+    }
+
+    const seedKey = `${serverUrl}|${seedIds.join(',')}`;
+    if (mixesSeedKeyRef.current === seedKey && personalMixes.length > 0) return;
+    mixesSeedKeyRef.current = seedKey;
+
+    let cancelled = false;
+    setLoadingMixes(true);
+    api
+      .getPersonalMixes(seedIds, serverUrl)
+      .then((res) => {
+        if (cancelled) return;
+        if (Array.isArray(res?.mixes) && res.mixes.length > 0) {
+          setPersonalMixes(res.mixes);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) mixesSeedKeyRef.current = '';
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMixes(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [health?.status, activeTab, appExperience, homeFilter, favorites, history, serverUrl, personalMixes.length]);
+
+  const handlePlayMix = (mix) => {
+    if (!mix?.videos?.length) return;
+    setActiveMixTitle(mix.title || 'Mix de YouTube');
+    setPlayQueue(mix.videos);
+    if (appExperience === 'music') {
+      setPlayerMode('audio');
+    }
+    handlePlayById(mix.videos[0].id, mix.videos[0], null, { expand: true });
+    showToast(`${mix.title} · ${mix.videos.length} canciones`);
+  };
+
+  const handleStartMixForCurrent = async (video) => {
+    if (!video?.id || !isValidYoutubeId(video.id)) return;
+    setMixLoadingForCurrent(true);
+    try {
+      const mix = await api.getMix(video.id, serverUrl);
+      if (mix?.videos?.length > 0) {
+        const rest = mix.videos.filter((v) => v.id !== video.id);
+        setPlayQueue([video, ...rest]);
+        setActiveMixTitle(mix.title || `Mix: ${video.title}`);
+        showToast(`Mix listo · ${mix.videos.length} canciones variadas`);
+      } else {
+        showToast('No se pudo generar un Mix para este video');
+      }
+    } catch (err) {
+      showToast(err?.message || 'No se pudo cargar el Mix de YouTube');
+    } finally {
+      setMixLoadingForCurrent(false);
+    }
+  };
+
   const handlePlayVideo = (videoObj, queueList = null) => {
     if (Array.isArray(queueList) && queueList.length > 0) {
       setPlayQueue(queueList);
+      if (!queueList.some((item) => item.id === videoObj.id)) {
+        setActiveMixTitle('');
+      }
     } else if (!playQueue.some((item) => item.id === videoObj.id)) {
-      setPlayQueue(homeVideos.length > 0 ? homeVideos : [videoObj]);
+      setPlayQueue([videoObj]);
+      setActiveMixTitle('');
+      // Al reproducir una canción individual (Buscar / Voz), cargar en segundo plano su Mix real de YouTube
+      if (videoObj?.id && isValidYoutubeId(videoObj.id) && !videoObj.isLiveTv && !videoObj.isLocalMovie) {
+        api
+          .getMix(videoObj.id, serverUrl)
+          .then((mix) => {
+            if (mix?.videos?.length > 1) {
+              const rest = mix.videos.filter((v) => v.id !== videoObj.id);
+              setPlayQueue([videoObj, ...rest]);
+              setActiveMixTitle(mix.title || `Mix: ${videoObj.title}`);
+            }
+          })
+          .catch(() => {});
+      }
     }
     handlePlayById(videoObj.id, videoObj, null, { expand: true });
   };
@@ -1458,6 +1557,9 @@ export default function App() {
           voiceRestoreSignal={voiceRestoreSignal}
           onPlayingChange={setPlayerIsPlaying}
           onOpenMotoMode={() => setMotoModeOpen(true)}
+          onStartMix={handleStartMixForCurrent}
+          mixLoading={mixLoadingForCurrent}
+          activeMixTitle={activeMixTitle}
           showToast={showToast}
         />
 
@@ -1499,6 +1601,34 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+
+                {/* Mixes personalizados reales de YouTube (como la app oficial) */}
+                {(homeFilter === 'Para ti' || homeFilter === 'Mixes') && (personalMixes.length > 0 || loadingMixes) && (
+                  <section className="mix-section" aria-label="Mixes para ti">
+                    <div className="mix-section-header">
+                      <span className="mix-section-title">
+                        <span style={{ color: 'var(--accent)' }}>((•))</span>
+                        <span>Mixes para ti</span>
+                      </span>
+                      <span style={{ fontSize: '0.73rem', color: 'var(--text-secondary)' }}>
+                        Basados en tu historial
+                      </span>
+                    </div>
+                    {loadingMixes && personalMixes.length === 0 ? (
+                      <div className="mix-carousel">
+                        {[1, 2, 3].map((n) => (
+                          <div key={n} className="skeleton" style={{ flex: '0 0 248px', height: 196, borderRadius: 18 }} />
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="mix-carousel">
+                        {personalMixes.map((mix) => (
+                          <MixCard key={mix.id} mix={mix} onPlayMix={handlePlayMix} />
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
 
                 {loadingHome && (
                   <div className="video-grid">

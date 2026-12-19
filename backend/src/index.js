@@ -12,6 +12,8 @@ const {
   searchVideos,
   getChannelVideos,
   getPlaylistVideos,
+  getYouTubeMix,
+  getPersonalMixes,
   getVideoDetails,
   resolveStreamDetails,
   invalidateVideoCache,
@@ -143,6 +145,36 @@ app.get('/api/playlist', async (req, res, next) => {
   try {
     const playlist = await getPlaylistVideos(req.query.url || req.query.list);
     res.json(playlist);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * 3b-2. GET /api/mix/:id
+ * Obtiene el Mix real de YouTube (~25 canciones variadas de artistas relacionados) para una canción.
+ */
+app.get('/api/mix/:id', async (req, res, next) => {
+  try {
+    const mix = await getYouTubeMix(req.params.id, {
+      listId: req.query.list || null,
+      limit: Math.min(40, Math.max(10, Number(req.query.limit) || 25)),
+    });
+    res.json(mix);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * 3b-3. POST /api/mixes
+ * Genera hasta 4 Mixes personalizados (estilo YouTube) a partir de canciones semilla del historial/favoritos.
+ */
+app.post('/api/mixes', async (req, res, next) => {
+  try {
+    const seeds = Array.isArray(req.body?.seeds) ? req.body.seeds : [];
+    const mixes = await getPersonalMixes(seeds);
+    res.json({ count: mixes.length, mixes });
   } catch (err) {
     next(err);
   }

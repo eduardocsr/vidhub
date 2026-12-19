@@ -113,6 +113,18 @@ export const api = {
   },
   getDownloadUrl: (id, type = 'audio', baseUrl = getDefaultServerUrl()) =>
     `${baseUrl}/api/download/${encodeURIComponent(id)}?type=${encodeURIComponent(type)}`,
+  getMix: (videoId, baseUrl = getDefaultServerUrl(), listId = null) => {
+    const params = new URLSearchParams();
+    if (listId) params.set('list', listId);
+    const qs = params.toString();
+    return requestJson(`${baseUrl}/api/mix/${encodeURIComponent(videoId)}${qs ? `?${qs}` : ''}`);
+  },
+  getPersonalMixes: (seeds = [], baseUrl = getDefaultServerUrl()) =>
+    requestJson(`${baseUrl}/api/mixes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seeds }),
+    }),
 };
 
 /**
