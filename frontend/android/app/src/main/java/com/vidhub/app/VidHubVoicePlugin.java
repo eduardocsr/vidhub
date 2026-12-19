@@ -2,9 +2,12 @@ package com.vidhub.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.role.RoleManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.provider.Settings;
 
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
@@ -134,6 +137,51 @@ public class VidHubVoicePlugin extends Plugin {
             boolean ok = ((MainActivity) activity).enterPipMode();
             JSObject res = new JSObject();
             res.put("entered", ok);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void requestAssistantRole(PluginCall call) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Actividad no disponible.");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            boolean alreadyHeld = false;
+            boolean launched = false;
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    RoleManager rm = (RoleManager) activity.getSystemService(Context.ROLE_SERVICE);
+                    if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) {
+                        if (rm.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
+                            alreadyHeld = true;
+                        } else {
+                            Intent roleIntent = rm.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT);
+                            activity.startActivityForResult(roleIntent, 4205);
+                            launched = true;
+                        }
+                    }
+                }
+                if (!alreadyHeld && !launched) {
+                    Intent settingsIntent = new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS);
+                    settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(settingsIntent);
+                    launched = true;
+                }
+            } catch (Throwable err) {
+                try {
+                    Intent fallback = new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS);
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(fallback);
+                    launched = true;
+                } catch (Throwable ignored) {
+                }
+            }
+            JSObject res = new JSObject();
+            res.put("alreadyHeld", alreadyHeld);
+            res.put("launched", launched);
             call.resolve(res);
         });
     }

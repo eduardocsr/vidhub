@@ -58,6 +58,11 @@ export const nativeVoice = {
     return VidHubVoice.enterPictureInPicture();
   },
 
+  async requestAssistantRole() {
+    if (!isNativeVoiceAvailable()) return { alreadyHeld: false, launched: false };
+    return VidHubVoice.requestAssistantRole();
+  },
+
   async updateMediaNotification(payload) {
     if (!isNativeVoiceAvailable()) return { updated: false };
     return VidHubVoice.updateMediaNotification(payload);

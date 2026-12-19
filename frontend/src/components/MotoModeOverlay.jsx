@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
-import { Mic, Play, Pause, SkipBack, SkipForward, X, Radio, Bike, Bluetooth } from 'lucide-react';
+import { Mic, Play, Pause, SkipBack, SkipForward, X, Radio, Bike, Bluetooth, Headphones } from 'lucide-react';
+import { nativeVoice } from '../services/nativeVoice';
 
 /**
  * Modo Moto XXL: interfaz de alto contraste con botones gigantes diseñada para
@@ -223,6 +224,38 @@ export default function MotoModeOverlay({
             <span className="ios-switch-knob" />
           </span>
         </div>
+      )}
+
+      {/* Botón 1-toque para asignar VidHub como asistente de voz del botón del casco */}
+      {nativeVoiceSupported && (
+        <button
+          type="button"
+          onClick={() => nativeVoice.requestAssistantRole().catch(() => {})}
+          className="moto-continuous-card"
+          style={{ width: '100%', textAlign: 'left', cursor: 'pointer' }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+            <Headphones size={20} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: '0.92rem', fontWeight: 800 }}>
+                Vincular botón de voz del casco
+              </div>
+              <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', marginTop: 2 }}>
+                Elige VidHub como asistente para hablar manteniendo presionado + del casco en Stereo HD
+              </div>
+            </div>
+          </div>
+          <span
+            style={{
+              fontSize: '0.75rem',
+              fontWeight: 700,
+              color: 'var(--accent)',
+              flexShrink: 0,
+            }}
+          >
+            Configurar
+          </span>
+        </button>
       )}
 
       {/* Controles XXL de reproducción para guantes */}
