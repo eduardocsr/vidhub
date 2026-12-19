@@ -750,8 +750,8 @@ export default function PlayerView({
                 return;
               }
               const now = Date.now();
-              if (now - lastNextTrackTapRef.current <= 750) {
-                // 2 toques rápidos en "+" del intercomunicador -> abrir micrófono del casco sin cambiar de canción
+              if (now - lastNextTrackTapRef.current <= 1200) {
+                // 2 toques en "+" del intercomunicador (ventana 1.2s para debounce del casco) -> abrir micrófono del casco
                 lastNextTrackTapRef.current = 0;
                 if (pendingNextTrackTimerRef.current) {
                   clearTimeout(pendingNextTrackTimerRef.current);
@@ -768,7 +768,7 @@ export default function PlayerView({
                   if (hasNext) {
                     mediaHandlersRef.current.next?.();
                   }
-                }, 500);
+                }, 900);
               }
             }
           : null
