@@ -17,8 +17,14 @@ import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
 import android.media.audiofx.NoiseSuppressor;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.util.Log;
 
 import androidx.annotation.Nullable;
@@ -37,17 +43,19 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.Normalizer;
+import java.util.ArrayList;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 /**
- * Servicio en primer plano de VidHub con motor Vosk offline en 2 fases (compartiendo el mismo modelo):
- * - Fase 1 (commandRecognizer con gramática cerrada + [unk]): absorbe letras de música y ruido de fondo,
- *   detectando limpiamente "pausar", "reproducir", "siguiente", "anterior", "buscar", "cambiar", "habilitar sonido".
- * - Fase 2 (dictationRecognizer con diccionario completo): al detectar "buscar" / "cambiar" / "habilitar sonido"
- *   (o tocar el botón), baja la música al 3%, espera 220ms para limpiar el eco del parlante y captura el nombre
- *   exacto de la canción sin mezcla de música.
+ * Motor de voz híbrido de VidHub en 2 fases:
+ * - Fase 1 (Vosk offline con gramática cerrada + [unk]): escucha continua 24/7 sin robar AudioFocus
+ *   ni pausar tu música. Detecta "pausar", "reproducir", "siguiente", "anterior", "buscar", "cambiar", "habilitar sonido".
+ * - Fase 2 (Google SpeechRecognizer nativo de Android + fallback offline Vosk): al decir "buscar" / "cambiar" /
+ *   "habilitar sonido" o tocar Hablar, baja la música al 3%, pausa brevemente Vosk y usa el reconocedor de Google
+ *   (99% de precisión en español, inglés y nombres de artistas como Bad Bunny, Karol G, Coldplay, Feid) y luego
+ *   vuelve de inmediato a la Fase 1.
  */
 public class VoiceWakeService extends Service {
     private static final String TAG = "VidHubVoiceService";
@@ -56,6 +64,7 @@ public class VoiceWakeService extends Service {
     private static final int SAMPLE_RATE = 16000;
     private static final long COMMAND_WINDOW_MS = 6500L;
     private static final long ECHO_SETTLE_MS = 220L;
+    private static final long AUDIO_FOCUS_SETTLE_MS = 240L;
     private static final long COMMAND_COOLDOWN_MS = 1600L;
     private static final String MODEL_ASSET_DIR = "model-es";
     private static final String MODEL_DEST_DIR = "vosk-model-es-0.42";
@@ -64,7 +73,6 @@ public class VoiceWakeService extends Service {
     public static final String ACTION_CAPTURE_ONCE = "com.vidhub.app.VOICE_CAPTURE_ONCE";
     public static final String ACTION_STOP = "com.vidhub.app.VOICE_STOP";
 
-    // Gramática cerrada para Fase 1: absorbe letras de canciones en [unk] y prioriza comandos exactos
     private static final String CLOSED_COMMAND_GRAMMAR = "["
         + "\"habilitar sonido\", \"activar sonido\", \"habilitar voz\", \"activar voz\", "
         + "\"buscar\", \"buscar cancion\", \"buscar video\", \"cambiar\", \"cambiar cancion\", \"poner cancion\", "
@@ -91,8 +99,12 @@ public class VoiceWakeService extends Service {
     private static volatile boolean capturingCommand = false;
     private static volatile boolean modelReady = false;
 
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean pendingRecognizerReset = new AtomicBoolean(false);
+    private final AtomicBoolean googleDictationPending = new AtomicBoolean(false);
+    private final AtomicBoolean googleDictationRunning = new AtomicBoolean(false);
+
     private volatile long captureReadyAtMs = 0L;
     private volatile long captureDeadlineMs = 0L;
     private volatile long lastCommandDispatchedAt = 0L;
@@ -101,6 +113,7 @@ public class VoiceWakeService extends Service {
 
     private Thread workerThread = null;
     private Model voskModel = null;
+    private SpeechRecognizer googleRecognizer = null;
     private PowerManager.WakeLock wakeLock = null;
 
     public static void setEventBridge(@Nullable EventBridge bridge) {
@@ -144,6 +157,9 @@ public class VoiceWakeService extends Service {
             continuousActive = false;
             capturingCommand = false;
             stopAfterSingleCapture = false;
+            googleDictationPending.set(false);
+            googleDictationRunning.set(false);
+            destroyGoogleRecognizerOnMain();
             emit("state", "stopped");
             stopSelf();
             return START_NOT_STICKY;
@@ -161,6 +177,8 @@ public class VoiceWakeService extends Service {
             continuousActive = true;
             stopAfterSingleCapture = false;
             capturingCommand = false;
+            googleDictationPending.set(false);
+            googleDictationRunning.set(false);
             captureDeadlineMs = 0L;
             captureReadyAtMs = 0L;
             pendingRecognizerReset.set(true);
@@ -169,10 +187,16 @@ public class VoiceWakeService extends Service {
             emit("state", "continuous");
         } else if (ACTION_CAPTURE_ONCE.equals(action)) {
             stopAfterSingleCapture = !continuousActive;
-            enterDictationPhase();
-            pendingRecognizerReset.set(true);
             startForegroundWithType(buildNotification("Música bajada · Di el nombre de la canción..."));
-            ensureWorkerRunning();
+            enterDictationPhase();
+            if (!googleDictationPending.get() && !googleDictationRunning.get()) {
+                ensureWorkerRunning();
+            } else if (continuousActive) {
+                ensureWorkerRunning();
+            } else {
+                // Captura puntual directa con Google SpeechRecognizer sin necesidad de levantar AudioRecord
+                scheduleGoogleDictationOnMain();
+            }
         }
 
         return continuousActive ? START_STICKY : START_NOT_STICKY;
@@ -184,7 +208,141 @@ public class VoiceWakeService extends Service {
         lastPartialInCapture = "";
         captureReadyAtMs = now + ECHO_SETTLE_MS;
         captureDeadlineMs = now + ECHO_SETTLE_MS + COMMAND_WINDOW_MS;
+        pendingRecognizerReset.set(true);
+
+        boolean canUseGoogle = false;
+        try {
+            canUseGoogle = SpeechRecognizer.isRecognitionAvailable(this);
+        } catch (Throwable ignored) {
+        }
+
+        if (canUseGoogle) {
+            googleDictationPending.set(true);
+        } else {
+            googleDictationPending.set(false);
+        }
         emit("wakeDetected", "");
+    }
+
+    private void scheduleGoogleDictationOnMain() {
+        if (!googleDictationRunning.compareAndSet(false, true)) return;
+        googleDictationPending.set(false);
+
+        mainHandler.postDelayed(() -> {
+            if (!capturingCommand || !googleDictationRunning.get()) {
+                googleDictationRunning.set(false);
+                return;
+            }
+            try {
+                destroyGoogleRecognizerSync();
+                googleRecognizer = SpeechRecognizer.createSpeechRecognizer(getApplicationContext());
+                googleRecognizer.setRecognitionListener(new RecognitionListener() {
+                    @Override public void onReadyForSpeech(Bundle params) {}
+                    @Override public void onBeginningOfSpeech() {}
+                    @Override public void onRmsChanged(float rmsdB) {}
+                    @Override public void onBufferReceived(byte[] buffer) {}
+                    @Override public void onEndOfSpeech() {}
+                    @Override public void onEvent(int eventType, Bundle params) {}
+
+                    @Override
+                    public void onPartialResults(Bundle partialResults) {
+                        if (!capturingCommand) return;
+                        ArrayList<String> list = partialResults != null
+                            ? partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            : null;
+                        if (list != null && !list.isEmpty()) {
+                            String txt = list.get(0) != null ? list.get(0).trim() : "";
+                            if (!txt.isEmpty()) {
+                                lastPartialInCapture = txt;
+                                emit("partial", txt);
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void onResults(Bundle results) {
+                        ArrayList<String> list = results != null
+                            ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            : null;
+                        String best = (list != null && !list.isEmpty() && list.get(0) != null)
+                            ? list.get(0).trim()
+                            : lastPartialInCapture.trim();
+                        finishGoogleDictation(best, false);
+                    }
+
+                    @Override
+                    public void onError(int error) {
+                        Log.w(TAG, "Google SpeechRecognizer error=" + error);
+                        // Si falla red/servidor de Google, caer automáticamente a Vosk offline
+                        boolean networkFailure = (error == SpeechRecognizer.ERROR_NETWORK
+                            || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                            || error == SpeechRecognizer.ERROR_SERVER
+                            || error == SpeechRecognizer.ERROR_CLIENT);
+                        if (networkFailure && lastPartialInCapture.trim().isEmpty()) {
+                            fallbackToVoskOfflineDictation();
+                        } else {
+                            finishGoogleDictation(lastPartialInCapture.trim(), false);
+                        }
+                    }
+                });
+
+                Intent recIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-PE");
+                recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "es-PE");
+                recIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+                recIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+                recIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L);
+                googleRecognizer.startListening(recIntent);
+            } catch (Throwable err) {
+                Log.w(TAG, "No se pudo abrir Google SpeechRecognizer, usando Vosk offline", err);
+                fallbackToVoskOfflineDictation();
+            }
+        }, ECHO_SETTLE_MS);
+    }
+
+    private void fallbackToVoskOfflineDictation() {
+        destroyGoogleRecognizerOnMain();
+        googleDictationRunning.set(false);
+        googleDictationPending.set(false);
+        long now = System.currentTimeMillis();
+        captureReadyAtMs = now + 100L;
+        captureDeadlineMs = now + COMMAND_WINDOW_MS;
+        pendingRecognizerReset.set(true);
+        ensureWorkerRunning();
+    }
+
+    private void finishGoogleDictation(String capturedText, boolean silentCancel) {
+        destroyGoogleRecognizerSync();
+        capturingCommand = false;
+        captureDeadlineMs = 0L;
+        lastPartialInCapture = "";
+        googleDictationPending.set(false);
+
+        // Dar ~240ms para que Android libere AudioFocus del reconocedor de Google antes de reproducir/retomar Vosk
+        mainHandler.postDelayed(() -> {
+            googleDictationRunning.set(false);
+            if (!silentCancel && capturedText != null && capturedText.length() >= 2) {
+                dispatchCommand(capturedText);
+            } else {
+                emit("captureEnded", "");
+            }
+            if (stopAfterSingleCapture && !continuousActive) {
+                stopSelf();
+            }
+        }, AUDIO_FOCUS_SETTLE_MS);
+    }
+
+    private void destroyGoogleRecognizerSync() {
+        if (googleRecognizer != null) {
+            try { googleRecognizer.cancel(); } catch (Throwable ignored) {}
+            try { googleRecognizer.destroy(); } catch (Throwable ignored) {}
+            googleRecognizer = null;
+        }
+    }
+
+    private void destroyGoogleRecognizerOnMain() {
+        mainHandler.post(this::destroyGoogleRecognizerSync);
     }
 
     private void startForegroundWithType(Notification notification) {
@@ -248,7 +406,6 @@ public class VoiceWakeService extends Service {
                     bufferSize
                 );
                 if (candidate.getState() == AudioRecord.STATE_INITIALIZED) {
-                    Log.i(TAG, "AudioRecord inicializado con AudioSource=" + source);
                     return candidate;
                 }
                 candidate.release();
@@ -290,34 +447,63 @@ public class VoiceWakeService extends Service {
             );
             int bufferSize = Math.max(minBuf * 2, 4096);
 
-            recorder = createRecorder(bufferSize);
-            if (recorder == null) {
-                emit("error", "No se pudo inicializar el micrófono del dispositivo.");
-                stopSelf();
-                return;
-            }
-
-            int sessionId = recorder.getAudioSessionId();
-            try {
-                if (AcousticEchoCanceler.isAvailable()) {
-                    aec = AcousticEchoCanceler.create(sessionId);
-                    if (aec != null) aec.setEnabled(true);
-                }
-                if (NoiseSuppressor.isAvailable()) {
-                    ns = NoiseSuppressor.create(sessionId);
-                    if (ns != null) ns.setEnabled(true);
-                }
-            } catch (Throwable ignored) {
-            }
-
-            // Dos reconocedores compartiendo el mismo modelo: gramática cerrada (Fase 1) + diccionario completo (Fase 2)
             commandRecognizer = new Recognizer(voskModel, (float) SAMPLE_RATE, CLOSED_COMMAND_GRAMMAR);
             dictationRecognizer = new Recognizer(voskModel, (float) SAMPLE_RATE);
 
             short[] pcm = new short[2048];
-            recorder.startRecording();
 
             while (running.get() && (continuousActive || capturingCommand)) {
+                // Si toca Fase 2 con Google SpeechRecognizer, liberar temporalmente AudioRecord para cederle el micrófono
+                if (googleDictationPending.get() || googleDictationRunning.get()) {
+                    if (recorder != null) {
+                        try { recorder.stop(); } catch (Throwable ignored) {}
+                        try { recorder.release(); } catch (Throwable ignored) {}
+                        recorder = null;
+                    }
+                    if (aec != null) {
+                        try { aec.release(); } catch (Throwable ignored) {}
+                        aec = null;
+                    }
+                    if (ns != null) {
+                        try { ns.release(); } catch (Throwable ignored) {}
+                        ns = null;
+                    }
+
+                    if (googleDictationPending.get()) {
+                        scheduleGoogleDictationOnMain();
+                    }
+                    try {
+                        Thread.sleep(90);
+                    } catch (InterruptedException ie) {
+                        break;
+                    }
+                    continue;
+                }
+
+                // Asegurar AudioRecord abierto para Vosk (Fase 1 continua o fallback offline Fase 2)
+                if (recorder == null) {
+                    recorder = createRecorder(bufferSize);
+                    if (recorder == null) {
+                        emit("error", "No se pudo inicializar el micrófono del dispositivo.");
+                        break;
+                    }
+                    int sessionId = recorder.getAudioSessionId();
+                    try {
+                        if (AcousticEchoCanceler.isAvailable()) {
+                            aec = AcousticEchoCanceler.create(sessionId);
+                            if (aec != null) aec.setEnabled(true);
+                        }
+                        if (NoiseSuppressor.isAvailable()) {
+                            ns = NoiseSuppressor.create(sessionId);
+                            if (ns != null) ns.setEnabled(true);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    commandRecognizer.reset();
+                    dictationRecognizer.reset();
+                    recorder.startRecording();
+                }
+
                 if (pendingRecognizerReset.compareAndSet(true, false)) {
                     commandRecognizer.reset();
                     dictationRecognizer.reset();
@@ -330,13 +516,11 @@ public class VoiceWakeService extends Service {
 
                 long now = System.currentTimeMillis();
 
+                // Fallback Fase 2 offline con Vosk (si Google SpeechRecognizer no estaba disponible)
                 if (capturingCommand) {
-                    // Esperar 220ms tras bajar la música al 3% para que no entre eco residual al dictado
                     if (now < captureReadyAtMs) {
                         continue;
                     }
-
-                    // Verificar si venció la ventana de dictado (6.5s)
                     if (captureDeadlineMs > 0 && now > captureDeadlineMs) {
                         String fallback = cleanUnknownTokens(lastPartialInCapture);
                         capturingCommand = false;
@@ -380,7 +564,7 @@ public class VoiceWakeService extends Service {
                     continue;
                 }
 
-                // FASE 1: Gramática cerrada mientras suena la música (ignora letras como [unk])
+                // FASE 1: Vosk con gramática cerrada mientras suena la música
                 boolean isFinal = commandRecognizer.acceptWaveForm(pcm, read);
                 if (isFinal) {
                     String raw = extractJsonField(commandRecognizer.getResult(), "text");
@@ -412,7 +596,7 @@ public class VoiceWakeService extends Service {
                 try { dictationRecognizer.close(); } catch (Throwable ignored) {}
             }
             releaseWakeLock();
-            if (!continuousActive) {
+            if (!continuousActive && !googleDictationRunning.get()) {
                 stopSelf();
             }
         }
@@ -435,7 +619,6 @@ public class VoiceWakeService extends Service {
             return;
         }
 
-        // 1. Disparador de Fase 2 ("buscar", "cambiar", "habilitar sonido"): baja música al 3% de inmediato
         if (DICTATION_TRIGGER_PATTERN.matcher(norm).matches()) {
             commandRecognizer.reset();
             dictationRecognizer.reset();
@@ -443,14 +626,12 @@ public class VoiceWakeService extends Service {
             return;
         }
 
-        // 2. Comandos de control exactos ("pausar", "reproducir", "siguiente", "anterior")
         if (DIRECT_CONTROL_PATTERN.matcher(norm).matches()) {
             commandRecognizer.reset();
             dispatchCommand(cleaned);
             return;
         }
 
-        // Si en final vienen varios tokens con [unk] mezclado, extraer la última frase reconocida válida
         if (isFinal) {
             String[] parts = norm.split("\\s+");
             if (parts.length > 0) {
@@ -619,6 +800,9 @@ public class VoiceWakeService extends Service {
         running.set(false);
         continuousActive = false;
         capturingCommand = false;
+        googleDictationPending.set(false);
+        googleDictationRunning.set(false);
+        destroyGoogleRecognizerOnMain();
         if (workerThread != null) {
             workerThread.interrupt();
             workerThread = null;

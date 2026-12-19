@@ -1405,6 +1405,37 @@ button {
   pointer-events: none;
 }
 
+/* Ventana Flotante PiP nativa de Android (solo el video 16:9 llenando la ventanita estilo YouTube) */
+body.native-pip-mode {
+  overflow: hidden !important;
+  background: #000000 !important;
+}
+
+body.native-pip-mode .top-header,
+body.native-pip-mode .bottom-dock-wrap,
+body.native-pip-mode .mini-player-wrap,
+body.native-pip-mode .toast-banner,
+body.native-pip-mode .ambient-glow-layer {
+  display: none !important;
+}
+
+body.native-pip-mode .video-stage {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  z-index: 9999 !important;
+  border-radius: 0 !important;
+  border: none !important;
+  background: #000000 !important;
+}
+
+body.native-pip-mode .video-stage video {
+  width: 100vw !important;
+  height: 100vh !important;
+  object-fit: cover !important;
+}
+
 /* Tarjeta limpia de Capítulos / Tracklist */
 .chapters-card {
   border-radius: 20px;

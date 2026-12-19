@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { formatDuration, formatCompactCount, getChannelKey } from '../utils/format';
 import { api, fetchSyncedLyrics } from '../services/api';
+import { nativeVoice, isNativeVoiceAvailable } from '../services/nativeVoice';
 import { CompactVideoRow } from './VideoCard';
 import { useMediaWatchdog } from '../hooks/useMediaWatchdog';
 
@@ -112,6 +113,8 @@ export default function PlayerView({
   const wasPlayingBeforeVoiceRef = useRef(false);
   const voiceDuckingRef = useRef(false);
   const isSwitchingSourceRef = useRef(false);
+  const nativePipRef = useRef(false);
+  const lastNativeNotifSyncRef = useRef(0);
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [buffering, setBuffering] = useState(false);
@@ -301,8 +304,8 @@ export default function PlayerView({
       if (!videoEl || !audioEl) return;
 
       if (document.visibilityState === 'hidden') {
-        // Si está en Picture-in-Picture nativo o el usuario pausó manualmente, NO iniciar audio en segundo plano
-        if (document.pictureInPictureElement === videoEl) return;
+        // Si está en Picture-in-Picture (web o nativo Android) o el usuario pausó manualmente, NO iniciar audio en segundo plano
+        if (document.pictureInPictureElement === videoEl || nativePipRef.current) return;
         if (explicitUserPausedRef.current) return;
 
         // En Samsung/Chrome el navegador a veces pausa <video> ~50-150ms ANTES de disparar visibilitychange;
@@ -751,6 +754,69 @@ export default function PlayerView({
     };
   }, [videoData?.id, videoData?.title, videoData?.channel, videoData?.thumbnail, mode, hasNext, hasPrev]);
 
+  // Sincronizar notificación multimedia nativa de Android (barra superior, pantalla de bloqueo y Bluetooth)
+  useEffect(() => {
+    if (!isNativeVoiceAvailable()) return undefined;
+    if (!videoData?.id) {
+      nativeVoice.clearMediaNotification().catch(() => {});
+      return undefined;
+    }
+
+    nativeVoice
+      .updateMediaNotification({
+        title: videoData.title || 'VidHub',
+        artist: videoData.channel || 'VidHub Personal',
+        artwork: videoData.thumbnail || '',
+        playing: Boolean(isPlaying),
+        durationSec: Number(duration || videoData.duration || 0),
+        positionSec: Number(savedTimeRef.current || 0),
+        hasNext: Boolean(hasNext),
+        hasPrev: Boolean(hasPrev),
+      })
+      .catch(() => {});
+    return undefined;
+  }, [videoData?.id, videoData?.title, videoData?.channel, videoData?.thumbnail, isPlaying, duration, hasNext, hasPrev]);
+
+  // Escuchar botones de notificación / pantalla bloqueada / Bluetooth y cambios de ventana flotante PiP nativa
+  useEffect(() => {
+    if (!isNativeVoiceAvailable()) return undefined;
+    let mediaHandle = null;
+    let pipHandle = null;
+
+    nativeVoice
+      .addMediaActionListener((ev) => {
+        if (!ev?.action) return;
+        if (ev.action === 'play') mediaHandlersRef.current.play?.();
+        else if (ev.action === 'pause') mediaHandlersRef.current.pause?.();
+        else if (ev.action === 'next') mediaHandlersRef.current.next?.();
+        else if (ev.action === 'prev') mediaHandlersRef.current.prev?.();
+        else if (ev.action === 'seekto' && typeof ev.seekSec === 'number') {
+          mediaHandlersRef.current.seekTo?.(ev.seekSec);
+        }
+      })
+      .then((h) => { mediaHandle = h; })
+      .catch(() => {});
+
+    nativeVoice
+      .addPipListener((ev) => {
+        const active = Boolean(ev?.active);
+        nativePipRef.current = active;
+        document.body.classList.toggle('native-pip-mode', active);
+        if (!active && onExpand) {
+          onExpand();
+        }
+      })
+      .then((h) => { pipHandle = h; })
+      .catch(() => {});
+
+    return () => {
+      document.body.classList.remove('native-pip-mode');
+      nativePipRef.current = false;
+      mediaHandle?.remove?.();
+      pipHandle?.remove?.();
+    };
+  }, [onExpand]);
+
   const handleMediaEnded = () => {
     lastActivePlayAtRef.current = 0;
     watchdog.onMediaEnded();
@@ -845,6 +911,22 @@ export default function PlayerView({
           // Algunos dispositivos rechazan valores fuera de rango
         }
       }
+      // Sincronizar posición en notificación nativa Android cada 5s para mantener barra de progreso en pantalla bloqueada
+      if (isNativeVoiceAvailable() && !videoData?.isLiveTv && now - lastNativeNotifSyncRef.current >= 5000) {
+        lastNativeNotifSyncRef.current = now;
+        nativeVoice
+          .updateMediaNotification({
+            title: videoData.title || 'VidHub',
+            artist: videoData.channel || 'VidHub Personal',
+            artwork: videoData.thumbnail || '',
+            playing: !el.paused,
+            durationSec: d,
+            positionSec: t,
+            hasNext: Boolean(hasNext),
+            hasPrev: Boolean(hasPrev),
+          })
+          .catch(() => {});
+      }
     }
 
     // SponsorBlock automático
@@ -889,9 +971,19 @@ export default function PlayerView({
     try {
       if (mode === 'audio') {
         handleSwitchMode('video');
-        showToast('Cambiado a video; toca Ventana Flotante de nuevo para abrir PiP');
+        showToast('Cambiado a video; toca Flotante de nuevo para abrir la ventana PiP');
         return;
       }
+
+      // En el APK nativo usar Android Picture-in-Picture 16:9 real (estilo YouTube)
+      if (isNativeVoiceAvailable()) {
+        if (onExpand) onExpand();
+        const res = await nativeVoice.enterPictureInPicture();
+        if (res?.entered) {
+          return;
+        }
+      }
+
       const videoEl = videoRef.current;
       if (videoEl && document.pictureInPictureEnabled && !videoEl.disablePictureInPicture) {
         if (document.pictureInPictureElement) {

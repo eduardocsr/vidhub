@@ -1,6 +1,7 @@
 package com.vidhub.app;
 
 import android.Manifest;
+import android.app.Activity;
 import android.content.Intent;
 import android.os.Build;
 
@@ -22,12 +23,23 @@ import com.getcapacitor.annotation.PermissionCallback;
     }
 )
 public class VidHubVoicePlugin extends Plugin {
-
+    private static volatile VidHubVoicePlugin activeInstance = null;
     private String pendingAction = null;
+
+    public static void notifyPipModeChanged(boolean active) {
+        VidHubVoicePlugin inst = activeInstance;
+        if (inst != null) {
+            JSObject payload = new JSObject();
+            payload.put("active", active);
+            inst.notifyListeners("pipChanged", payload, true);
+        }
+    }
 
     @Override
     public void load() {
         super.load();
+        activeInstance = this;
+
         VoiceWakeService.setEventBridge((type, text, continuous, capturing) -> {
             JSObject payload = new JSObject();
             payload.put("type", type);
@@ -35,6 +47,15 @@ public class VidHubVoicePlugin extends Plugin {
             payload.put("continuous", continuous);
             payload.put("capturing", capturing);
             notifyListeners("voiceEvent", payload, true);
+        });
+
+        MediaControlService.setActionBridge((action, seekMs) -> {
+            JSObject payload = new JSObject();
+            payload.put("action", action);
+            if (seekMs >= 0) {
+                payload.put("seekSec", seekMs / 1000.0);
+            }
+            notifyListeners("mediaAction", payload, true);
         });
     }
 
@@ -55,7 +76,7 @@ public class VidHubVoicePlugin extends Plugin {
             requestPermissionForAlias("microphone", call, "microphonePermsCallback");
             return;
         }
-        launchService(VoiceWakeService.ACTION_START_CONTINUOUS);
+        launchVoiceService(VoiceWakeService.ACTION_START_CONTINUOUS);
         JSObject res = new JSObject();
         res.put("started", true);
         call.resolve(res);
@@ -68,7 +89,7 @@ public class VidHubVoicePlugin extends Plugin {
             requestPermissionForAlias("microphone", call, "microphonePermsCallback");
             return;
         }
-        launchService(VoiceWakeService.ACTION_CAPTURE_ONCE);
+        launchVoiceService(VoiceWakeService.ACTION_CAPTURE_ONCE);
         JSObject res = new JSObject();
         res.put("capturing", true);
         call.resolve(res);
@@ -83,6 +104,57 @@ public class VidHubVoicePlugin extends Plugin {
         call.resolve(res);
     }
 
+    @PluginMethod
+    public void enterPictureInPicture(PluginCall call) {
+        Activity activity = getActivity();
+        if (!(activity instanceof MainActivity)) {
+            call.reject("Ventana flotante PiP no disponible.");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            boolean ok = ((MainActivity) activity).enterPipMode();
+            JSObject res = new JSObject();
+            res.put("entered", ok);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void updateMediaNotification(PluginCall call) {
+        Intent intent = new Intent(getContext(), MediaControlService.class);
+        intent.setAction(MediaControlService.ACTION_UPDATE);
+        intent.putExtra(MediaControlService.EXTRA_TITLE, call.getString("title", "VidHub"));
+        intent.putExtra(MediaControlService.EXTRA_ARTIST, call.getString("artist", "VidHub Personal"));
+        intent.putExtra(MediaControlService.EXTRA_ARTWORK, call.getString("artwork", ""));
+        intent.putExtra(MediaControlService.EXTRA_PLAYING, Boolean.TRUE.equals(call.getBoolean("playing", false)));
+
+        Double durSec = call.getDouble("durationSec", 0.0);
+        Double posSec = call.getDouble("positionSec", 0.0);
+        intent.putExtra(MediaControlService.EXTRA_DURATION_MS, Math.max(0L, Math.round((durSec != null ? durSec : 0.0) * 1000.0)));
+        intent.putExtra(MediaControlService.EXTRA_POSITION_MS, Math.max(0L, Math.round((posSec != null ? posSec : 0.0) * 1000.0)));
+        intent.putExtra(MediaControlService.EXTRA_HAS_NEXT, Boolean.TRUE.equals(call.getBoolean("hasNext", false)));
+        intent.putExtra(MediaControlService.EXTRA_HAS_PREV, Boolean.TRUE.equals(call.getBoolean("hasPrev", false)));
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ContextCompat.startForegroundService(getContext(), intent);
+        } else {
+            getContext().startService(intent);
+        }
+
+        JSObject res = new JSObject();
+        res.put("updated", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void clearMediaNotification(PluginCall call) {
+        Intent intent = new Intent(getContext(), MediaControlService.class);
+        getContext().stopService(intent);
+        JSObject res = new JSObject();
+        res.put("cleared", true);
+        call.resolve(res);
+    }
+
     @PermissionCallback
     private void microphonePermsCallback(PluginCall call) {
         if (getPermissionState("microphone") != PermissionState.GRANTED) {
@@ -91,13 +163,13 @@ public class VidHubVoicePlugin extends Plugin {
         }
         String action = pendingAction != null ? pendingAction : VoiceWakeService.ACTION_START_CONTINUOUS;
         pendingAction = null;
-        launchService(action);
+        launchVoiceService(action);
         JSObject res = new JSObject();
         res.put("started", true);
         call.resolve(res);
     }
 
-    private void launchService(String action) {
+    private void launchVoiceService(String action) {
         Intent intent = new Intent(getContext(), VoiceWakeService.class);
         intent.setAction(action);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -109,7 +181,11 @@ public class VidHubVoicePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
         VoiceWakeService.setEventBridge(null);
+        MediaControlService.setActionBridge(null);
         super.handleOnDestroy();
     }
 }
