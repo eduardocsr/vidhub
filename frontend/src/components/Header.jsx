@@ -153,11 +153,11 @@ export default function Header({
               {voiceCapturing
                 ? handsFreeLastHeard
                   ? `Escuchando: “${handsFreeLastHeard}”`
-                  : 'Escuchando... Di una canción, "pausa", "reproduce" o "siguiente"'
+                  : 'Habla ahora: di una canción, "pausar" o "siguiente"...'
                 : voiceContinuousActive
                   ? handsFreeLastHeard
-                    ? `Último comando: “${handsFreeLastHeard}”`
-                    : 'Modo Moto activo · Di "VidHub..." o "habilitar sonido"'
+                    ? `Oído: “${handsFreeLastHeard}”`
+                    : 'Voz activa · Di "pausar", "reproducir", "pon..." o "busca..."'
                   : 'Escuchando...'}
             </span>
             {onOpenMotoMode && (

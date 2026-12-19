@@ -768,6 +768,7 @@ export default function App() {
     handsFreeListening,
     handsFreeLastHeard,
     toggleHandsFree,
+    triggerCaptureOnce,
     toggleContinuousMode,
   } = useHandsFreeVoice({
     onCommand: handleVoiceCommand,
@@ -1760,7 +1761,7 @@ export default function App() {
             voiceContinuousActive={voiceContinuousActive}
             voiceModelLoading={voiceModelLoading}
             voiceLiveTranscript={handsFreeLastHeard}
-            onTapSpeak={toggleHandsFree}
+            onTapSpeak={triggerCaptureOnce}
             onToggleContinuous={toggleContinuousMode}
           />
         </Suspense>

@@ -33,18 +33,22 @@ function sliceAfterWords(originalText, wordCount) {
 }
 
 function matchControlCommand(normPhrase, rawTranscript) {
-  if (/^(?:pausa|pausar|pon\s+pausa|poner\s+pausa|detener|deten|para|parar|stop|silencio)$/.test(normPhrase)) {
+  if (
+    /^(?:pausa|pausar|pon\s+pausa|poner\s+pausa|detener|deten|detente|para|parar|stop|silencio|callate|pausa\s+musica|pausa\s+video|pausar\s+musica|pausar\s+video)$/.test(
+      normPhrase
+    )
+  ) {
     return { type: 'pause', raw: rawTranscript };
   }
   if (
-    /^(?:reproduce|reproducir|continuar|continua|reanudar|reanuda|play|dale\s+play|pon\s+play|seguir|sigue|quita\s+pausa|quitar\s+pausa)$/.test(
+    /^(?:reproduce|reproducir|continuar|continua|reanudar|reanuda|play|dale\s+play|pon\s+play|seguir|sigue|quita\s+pausa|quitar\s+pausa|reproducir\s+musica|reproducir\s+video|pon\s+musica)$/.test(
       normPhrase
     )
   ) {
     return { type: 'play', raw: rawTranscript };
   }
   if (
-    /^(?:siguiente|proxima|proximo|siguiente\s+cancion|siguiente\s+video|cambia|cambiar|salta|saltar|pasa|pasar)$/.test(
+    /^(?:siguiente|proxima|proximo|siguiente\s+cancion|siguiente\s+video|otra\s+cancion|cambia\s+cancion|cambiar\s+cancion|cambia|cambiar|salta|saltar|pasa|pasar|pasa\s+cancion|pasar\s+cancion)$/.test(
       normPhrase
     )
   ) {
@@ -216,6 +220,15 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
         if (type === 'partial') {
           setCapturing(true);
           setLiveTranscript(String(text || '').trim());
+          return;
+        }
+
+        if (type === 'heard') {
+          const heardText = String(text || '').trim();
+          if (heardText) {
+            setLiveTranscript(heardText);
+            scheduleClearFeedback(3500);
+          }
           return;
         }
 
@@ -402,8 +415,8 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
     }
   }, [nativeSupported]);
 
-  // Botón principal de micrófono: 1 toque para hablar (nativo Vosk en APK o Web Speech API en Chrome)
-  const toggleHandsFree = useCallback(async () => {
+  // Captura puntual con atenuación de volumen al 8% (botón gigante del Modo Moto o web)
+  const triggerCaptureOnce = useCallback(async () => {
     if (nativeSupported) {
       try {
         if (capturing) {
@@ -578,6 +591,15 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
     }
   }, [nativeSupported, capturing, clearTimers, destroyWebRecognition, finishWebSession]);
 
+  // Botón del Header: en APK nativo activa/desactiva la escucha continua en pantalla normal; en web hace 1 toque para hablar
+  const toggleHandsFree = useCallback(async () => {
+    if (nativeSupported) {
+      await toggleContinuousMode();
+      return;
+    }
+    await triggerCaptureOnce();
+  }, [nativeSupported, toggleContinuousMode, triggerCaptureOnce]);
+
   useEffect(() => {
     return () => {
       sessionOpenRef.current = false;
@@ -595,6 +617,7 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
     handsFreeListening: listening,
     handsFreeLastHeard: liveTranscript,
     toggleHandsFree,
+    triggerCaptureOnce,
     toggleContinuousMode,
   };
 }
