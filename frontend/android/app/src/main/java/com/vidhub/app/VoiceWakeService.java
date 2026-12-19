@@ -108,6 +108,7 @@ public class VoiceWakeService extends Service {
     private final AtomicBoolean googleDictationPending = new AtomicBoolean(false);
     private final AtomicBoolean googleDictationRunning = new AtomicBoolean(false);
     private final AtomicBoolean btMicRouted = new AtomicBoolean(false);
+    private final AtomicBoolean useBtInProcessDictation = new AtomicBoolean(false);
 
     private volatile long captureReadyAtMs = 0L;
     private volatile long captureDeadlineMs = 0L;
@@ -163,7 +164,9 @@ public class VoiceWakeService extends Service {
             stopAfterSingleCapture = false;
             googleDictationPending.set(false);
             googleDictationRunning.set(false);
+            useBtInProcessDictation.set(false);
             destroyGoogleRecognizerOnMain();
+            closeBluetoothMic();
             emit("state", "stopped");
             stopSelf();
             return START_NOT_STICKY;
@@ -183,6 +186,8 @@ public class VoiceWakeService extends Service {
             capturingCommand = false;
             googleDictationPending.set(false);
             googleDictationRunning.set(false);
+            useBtInProcessDictation.set(false);
+            closeBluetoothMic();
             captureDeadlineMs = 0L;
             captureReadyAtMs = 0L;
             pendingRecognizerReset.set(true);
@@ -191,14 +196,16 @@ public class VoiceWakeService extends Service {
             emit("state", "continuous");
         } else if (ACTION_CAPTURE_ONCE.equals(action)) {
             stopAfterSingleCapture = !continuousActive;
-            startForegroundWithType(buildNotification("Música bajada · Di el nombre de la canción..."));
+            startForegroundWithType(buildNotification("Música bajada · Habla por el casco o el teléfono..."));
             enterDictationPhase();
-            if (!googleDictationPending.get() && !googleDictationRunning.get()) {
+            if (useBtInProcessDictation.get()) {
+                // Con intercomunicador BT: grabar en nuestro propio proceso con AudioRecord + Vosk (sin choque con Google)
+                ensureWorkerRunning();
+            } else if (!googleDictationPending.get() && !googleDictationRunning.get()) {
                 ensureWorkerRunning();
             } else if (continuousActive) {
                 ensureWorkerRunning();
             } else {
-                // Captura puntual directa con Google SpeechRecognizer sin necesidad de levantar AudioRecord
                 scheduleGoogleDictationOnMain();
             }
         }
@@ -206,13 +213,53 @@ public class VoiceWakeService extends Service {
         return continuousActive ? START_STICKY : START_NOT_STICKY;
     }
 
+    private boolean isBluetoothHeadsetAvailable() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
+                    != PackageManager.PERMISSION_GRANTED) {
+                    return false;
+                }
+            }
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                java.util.List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+                for (AudioDeviceInfo dev : devices) {
+                    int type = dev.getType();
+                    if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                        || type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            return am.isBluetoothScoAvailableOffCall() && am.isBluetoothA2dpOn();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private void enterDictationPhase() {
         long now = System.currentTimeMillis();
         capturingCommand = true;
         lastPartialInCapture = "";
+        pendingRecognizerReset.set(true);
+
+        boolean hasBtHeadset = isBluetoothHeadsetAvailable();
+        if (hasBtHeadset) {
+            // Con casco/intercomunicador BT: grabar en nuestro propio proceso para enrutar correctamente el micro BT SCO
+            useBtInProcessDictation.set(true);
+            googleDictationPending.set(false);
+            captureReadyAtMs = now + BT_SCO_SETTLE_MS;
+            captureDeadlineMs = now + BT_SCO_SETTLE_MS + COMMAND_WINDOW_MS;
+            emit("wakeDetected", "bt");
+            return;
+        }
+
+        useBtInProcessDictation.set(false);
         captureReadyAtMs = now + ECHO_SETTLE_MS;
         captureDeadlineMs = now + ECHO_SETTLE_MS + COMMAND_WINDOW_MS;
-        pendingRecognizerReset.set(true);
 
         boolean canUseGoogle = false;
         try {
@@ -220,12 +267,8 @@ public class VoiceWakeService extends Service {
         } catch (Throwable ignored) {
         }
 
-        if (canUseGoogle) {
-            googleDictationPending.set(true);
-        } else {
-            googleDictationPending.set(false);
-        }
-        emit("wakeDetected", "");
+        googleDictationPending.set(canUseGoogle);
+        emit("wakeDetected", "phone");
     }
 
     /**
@@ -302,8 +345,7 @@ public class VoiceWakeService extends Service {
         if (!googleDictationRunning.compareAndSet(false, true)) return;
         googleDictationPending.set(false);
 
-        boolean routedBt = openBluetoothMicIfConnected();
-        long startDelay = routedBt ? BT_SCO_SETTLE_MS : ECHO_SETTLE_MS;
+        long startDelay = ECHO_SETTLE_MS;
 
         mainHandler.postDelayed(() -> {
             if (!capturingCommand || !googleDictationRunning.get()) {
@@ -469,12 +511,18 @@ public class VoiceWakeService extends Service {
         }
     }
 
-    private AudioRecord createRecorder(int bufferSize) {
-        int[] sources = new int[] {
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION
-        };
+    private AudioRecord createRecorder(int bufferSize, boolean preferCommunication) {
+        int[] sources = preferCommunication
+            ? new int[] {
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC
+            }
+            : new int[] {
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            };
         for (int source : sources) {
             AudioRecord candidate = null;
             try {
@@ -531,14 +579,16 @@ public class VoiceWakeService extends Service {
             dictationRecognizer = new Recognizer(voskModel, (float) SAMPLE_RATE);
 
             short[] pcm = new short[2048];
+            boolean recorderBoundToBt = false;
 
             while (running.get() && (continuousActive || capturingCommand)) {
-                // Si toca Fase 2 con Google SpeechRecognizer, liberar temporalmente AudioRecord para cederle el micrófono
+                // Si toca Fase 2 con Google SpeechRecognizer (sin BT), liberar temporalmente AudioRecord
                 if (googleDictationPending.get() || googleDictationRunning.get()) {
                     if (recorder != null) {
                         try { recorder.stop(); } catch (Throwable ignored) {}
                         try { recorder.release(); } catch (Throwable ignored) {}
                         recorder = null;
+                        recorderBoundToBt = false;
                     }
                     if (aec != null) {
                         try { aec.release(); } catch (Throwable ignored) {}
@@ -560,9 +610,33 @@ public class VoiceWakeService extends Service {
                     continue;
                 }
 
-                // Asegurar AudioRecord abierto para Vosk (Fase 1 continua o fallback offline Fase 2)
+                // Determinar si en esta iteración debemos usar micrófono Bluetooth del casco (Fase 2 BT) o del teléfono (Fase 1)
+                boolean wantBtMic = capturingCommand && useBtInProcessDictation.get();
+                if (wantBtMic && !recorderBoundToBt) {
+                    if (recorder != null) {
+                        try { recorder.stop(); } catch (Throwable ignored) {}
+                        try { recorder.release(); } catch (Throwable ignored) {}
+                        recorder = null;
+                    }
+                    if (aec != null) { try { aec.release(); } catch (Throwable ignored) {} aec = null; }
+                    if (ns != null) { try { ns.release(); } catch (Throwable ignored) {} ns = null; }
+                    openBluetoothMicIfConnected();
+                    recorderBoundToBt = true;
+                } else if (!wantBtMic && recorderBoundToBt) {
+                    if (recorder != null) {
+                        try { recorder.stop(); } catch (Throwable ignored) {}
+                        try { recorder.release(); } catch (Throwable ignored) {}
+                        recorder = null;
+                    }
+                    if (aec != null) { try { aec.release(); } catch (Throwable ignored) {} aec = null; }
+                    if (ns != null) { try { ns.release(); } catch (Throwable ignored) {} ns = null; }
+                    closeBluetoothMic();
+                    recorderBoundToBt = false;
+                }
+
+                // Asegurar AudioRecord abierto para Vosk (Fase 1 o Fase 2 in-process BT/offline)
                 if (recorder == null) {
-                    recorder = createRecorder(bufferSize);
+                    recorder = createRecorder(bufferSize, wantBtMic);
                     if (recorder == null) {
                         emit("error", "No se pudo inicializar el micrófono del dispositivo.");
                         break;
@@ -596,7 +670,7 @@ public class VoiceWakeService extends Service {
 
                 long now = System.currentTimeMillis();
 
-                // Fallback Fase 2 offline con Vosk (si Google SpeechRecognizer no estaba disponible)
+                // Fase 2 in-process (micrófono del casco BT o fallback offline)
                 if (capturingCommand) {
                     if (now < captureReadyAtMs) {
                         continue;
@@ -604,10 +678,18 @@ public class VoiceWakeService extends Service {
                     if (captureDeadlineMs > 0 && now > captureDeadlineMs) {
                         String fallback = cleanUnknownTokens(lastPartialInCapture);
                         capturingCommand = false;
+                        useBtInProcessDictation.set(false);
                         captureDeadlineMs = 0L;
                         lastPartialInCapture = "";
                         dictationRecognizer.reset();
                         commandRecognizer.reset();
+                        if (recorderBoundToBt) {
+                            try { recorder.stop(); } catch (Throwable ignored) {}
+                            try { recorder.release(); } catch (Throwable ignored) {}
+                            recorder = null;
+                            closeBluetoothMic();
+                            recorderBoundToBt = false;
+                        }
 
                         if (fallback.length() >= 2) {
                             dispatchCommand(fallback);
@@ -625,10 +707,18 @@ public class VoiceWakeService extends Service {
                         String text = cleanUnknownTokens(extractJsonField(dictationRecognizer.getResult(), "text"));
                         if (text.length() >= 2) {
                             capturingCommand = false;
+                            useBtInProcessDictation.set(false);
                             captureDeadlineMs = 0L;
                             lastPartialInCapture = "";
                             dictationRecognizer.reset();
                             commandRecognizer.reset();
+                            if (recorderBoundToBt) {
+                                try { recorder.stop(); } catch (Throwable ignored) {}
+                                try { recorder.release(); } catch (Throwable ignored) {}
+                                recorder = null;
+                                closeBluetoothMic();
+                                recorderBoundToBt = false;
+                            }
                             dispatchCommand(text);
                             if (stopAfterSingleCapture && !continuousActive) {
                                 break;

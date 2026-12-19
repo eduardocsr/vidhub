@@ -135,6 +135,7 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
   const [modelLoading, setModelLoading] = useState(false);
   const [listening, setListening] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState('');
+  const [micSource, setMicSource] = useState(''); // '' | 'bt' | 'phone'
 
   const recognitionRef = useRef(null);
   const listenTimeoutRef = useRef(null);
@@ -203,6 +204,7 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
             setListening(false);
             setCapturing(false);
             setContinuousActive(false);
+            setMicSource('');
             continuousRef.current = false;
             setLiveTranscript('');
           }
@@ -213,6 +215,7 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
           setModelLoading(false);
           setListening(true);
           setCapturing(true);
+          setMicSource(text === 'bt' ? 'bt' : 'phone');
           setLiveTranscript('');
           return;
         }
@@ -234,6 +237,7 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
 
         if (type === 'captureEnded') {
           setCapturing(false);
+          setMicSource('');
           setLiveTranscript('');
           if (onSessionEndRef.current) {
             onSessionEndRef.current({ executed: false, command: null });
@@ -243,6 +247,7 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
 
         if (type === 'command') {
           setCapturing(false);
+          setMicSource('');
           const parsed = parseHandsFreeCommand(text);
           if (parsed) {
             const label =
@@ -613,6 +618,7 @@ export function useHandsFreeVoice({ onCommand, onSessionEnd, showToast }) {
     voiceCapturing: capturing,
     voiceContinuousActive: continuousActive,
     voiceModelLoading: modelLoading,
+    voiceMicSource: micSource,
     handsFreeActive: capturing || continuousActive,
     handsFreeListening: listening,
     handsFreeLastHeard: liveTranscript,

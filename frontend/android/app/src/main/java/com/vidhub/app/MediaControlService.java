@@ -120,9 +120,12 @@ public class MediaControlService extends Service {
                         && keyEvent.getAction() == KeyEvent.ACTION_DOWN
                         && keyEvent.getRepeatCount() == 0) {
                         int kc = keyEvent.getKeyCode();
-                        if (kc == KeyEvent.KEYCODE_HEADSETHOOK || kc == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                        if (kc == KeyEvent.KEYCODE_HEADSETHOOK
+                            || kc == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                            || kc == KeyEvent.KEYCODE_MEDIA_PLAY
+                            || kc == KeyEvent.KEYCODE_MEDIA_PAUSE) {
                             long now = System.currentTimeMillis();
-                            if (now - lastHeadsetHookAtMs <= 480L) {
+                            if (now - lastHeadsetHookAtMs <= 500L) {
                                 // Doble toque rápido en el intercomunicador del casco -> abrir voz Bluetooth
                                 lastHeadsetHookAtMs = 0L;
                                 if (pendingSingleTapRunnable != null) {
@@ -136,9 +139,17 @@ public class MediaControlService extends Service {
                                 if (pendingSingleTapRunnable != null) {
                                     mainHandler.removeCallbacks(pendingSingleTapRunnable);
                                 }
+                                final boolean forcePlay = (kc == KeyEvent.KEYCODE_MEDIA_PLAY);
+                                final boolean forcePause = (kc == KeyEvent.KEYCODE_MEDIA_PAUSE);
                                 pendingSingleTapRunnable = () -> {
                                     pendingSingleTapRunnable = null;
-                                    dispatchAction(currentPlaying ? "pause" : "play", -1);
+                                    if (forcePlay) {
+                                        dispatchAction("play", -1);
+                                    } else if (forcePause) {
+                                        dispatchAction("pause", -1);
+                                    } else {
+                                        dispatchAction(currentPlaying ? "pause" : "play", -1);
+                                    }
                                 };
                                 mainHandler.postDelayed(pendingSingleTapRunnable, 340L);
                                 return true;

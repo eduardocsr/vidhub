@@ -14,6 +14,7 @@ export default function Header({
   handsFreeActive = false,
   voiceCapturing = false,
   voiceContinuousActive = false,
+  voiceMicSource = '',
   handsFreeListening = false,
   handsFreeLastHeard = '',
   onToggleHandsFree,
@@ -152,8 +153,8 @@ export default function Header({
             <span className="voice-live-text">
               {voiceCapturing
                 ? handsFreeLastHeard
-                  ? `Escuchando: “${handsFreeLastHeard}”`
-                  : 'Música bajada · Di el nombre de la canción...'
+                  ? `${voiceMicSource === 'bt' ? 'Mic: Casco BT' : 'Mic: Teléfono'} · “${handsFreeLastHeard}”`
+                  : `${voiceMicSource === 'bt' ? 'Mic: Casco BT' : 'Mic: Teléfono'} · Habla ahora...`
                 : voiceContinuousActive
                   ? handsFreeLastHeard
                     ? `Comando: “${handsFreeLastHeard}”`

@@ -19,6 +19,7 @@ export default function MotoModeOverlay({
   voiceCapturing,
   voiceContinuousActive,
   voiceModelLoading,
+  voiceMicSource = '',
   voiceLiveTranscript,
   onTapSpeak,
   onToggleContinuous,
@@ -120,8 +121,8 @@ export default function MotoModeOverlay({
             ? 'Cargando motor de voz offline en español...'
             : voiceCapturing
               ? voiceLiveTranscript
-                ? `Escuchando: “${voiceLiveTranscript}”`
-                : 'Música bajada · Di el nombre de la canción...'
+                ? `${voiceMicSource === 'bt' ? 'Mic: Casco BT' : 'Mic: Teléfono'} · “${voiceLiveTranscript}”`
+                : `${voiceMicSource === 'bt' ? 'Mic: Casco BT' : 'Mic: Teléfono'} · Di el nombre de la canción...`
               : voiceContinuousActive
                 ? voiceLiveTranscript
                   ? `Último comando: “${voiceLiveTranscript}”`

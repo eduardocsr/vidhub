@@ -764,6 +764,7 @@ export default function App() {
     voiceCapturing,
     voiceContinuousActive,
     voiceModelLoading,
+    voiceMicSource,
     handsFreeActive,
     handsFreeListening,
     handsFreeLastHeard,
@@ -1343,6 +1344,7 @@ export default function App() {
         handsFreeActive={handsFreeActive}
         voiceCapturing={voiceCapturing}
         voiceContinuousActive={voiceContinuousActive}
+        voiceMicSource={voiceMicSource}
         handsFreeListening={handsFreeListening}
         handsFreeLastHeard={handsFreeLastHeard}
         onToggleHandsFree={toggleHandsFree}
@@ -1760,6 +1762,7 @@ export default function App() {
             voiceCapturing={voiceCapturing}
             voiceContinuousActive={voiceContinuousActive}
             voiceModelLoading={voiceModelLoading}
+            voiceMicSource={voiceMicSource}
             voiceLiveTranscript={handsFreeLastHeard}
             onTapSpeak={triggerCaptureOnce}
             onToggleContinuous={toggleContinuousMode}
