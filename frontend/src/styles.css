@@ -1423,7 +1423,9 @@ body.native-pip-mode {
 }
 
 body.native-pip-mode .top-header,
+body.native-pip-mode .voice-live-bar,
 body.native-pip-mode .bottom-dock-wrap,
+body.native-pip-mode .bottom-dock,
 body.native-pip-mode .mini-player-wrap,
 body.native-pip-mode .toast-banner,
 body.native-pip-mode .ambient-glow-layer {
@@ -1435,7 +1437,7 @@ body.native-pip-mode .video-stage {
   inset: 0 !important;
   width: 100vw !important;
   height: 100vh !important;
-  z-index: 9999 !important;
+  z-index: 99999 !important;
   border-radius: 0 !important;
   border: none !important;
   background: #000000 !important;
@@ -1445,6 +1447,10 @@ body.native-pip-mode .video-stage video {
   width: 100vw !important;
   height: 100vh !important;
   object-fit: cover !important;
+}
+
+body.native-pip-mode .video-stage video::-webkit-media-controls {
+  display: none !important;
 }
 
 /* Tarjeta limpia de Capítulos / Tracklist */

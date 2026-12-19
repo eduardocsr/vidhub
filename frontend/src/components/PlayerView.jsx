@@ -109,6 +109,8 @@ export default function PlayerView({
   const audioUnlockedRef = useRef(false);
   const lastNextTrackTapRef = useRef(0);
   const pendingNextTrackTimerRef = useRef(null);
+  const onExpandRef = useRef(onExpand);
+  onExpandRef.current = onExpand;
   const hdOffsetRef = useRef(0);
   const bgPreloadTimerRef = useRef(null);
   const lastMediaPosSyncRef = useRef(0);
@@ -843,8 +845,8 @@ export default function PlayerView({
         const active = Boolean(ev?.active);
         nativePipRef.current = active;
         document.body.classList.toggle('native-pip-mode', active);
-        if (!active && onExpand) {
-          onExpand();
+        if (!active && onExpandRef.current) {
+          onExpandRef.current();
         }
       })
       .then((h) => { pipHandle = h; })
@@ -856,7 +858,7 @@ export default function PlayerView({
       mediaHandle?.remove?.();
       pipHandle?.remove?.();
     };
-  }, [onExpand]);
+  }, []);
 
   const handleMediaEnded = () => {
     lastActivePlayAtRef.current = 0;
@@ -1019,10 +1021,15 @@ export default function PlayerView({
       // En el APK nativo usar Android Picture-in-Picture 16:9 real (estilo YouTube)
       if (isNativeVoiceAvailable()) {
         if (onExpand) onExpand();
+        if (mode !== 'video' && onChangeMode) onChangeMode('video');
+        document.body.classList.add('native-pip-mode');
+        nativePipRef.current = true;
         const res = await nativeVoice.enterPictureInPicture();
         if (res?.entered) {
           return;
         }
+        document.body.classList.remove('native-pip-mode');
+        nativePipRef.current = false;
       }
 
       const videoEl = videoRef.current;
@@ -1382,13 +1389,23 @@ export default function PlayerView({
                   }}
                 >
                   <button
+                    onClick={togglePlayPause}
+                    className="dock-plus-btn"
+                    style={{ width: 34, height: 34, margin: 0, flexShrink: 0 }}
+                    title={isPlaying ? 'Pausar' : 'Reproducir'}
+                    aria-label={isPlaying ? 'Pausar' : 'Reproducir'}
+                  >
+                    {isPlaying ? <Pause size={15} /> : <Play size={15} fill="#ffffff" />}
+                  </button>
+
+                  <button
                     onClick={() => seekToTime(Math.max(0, currentTime - 10))}
                     className="icon-action-btn"
-                    style={{ width: 32, height: 32 }}
+                    style={{ width: 30, height: 30, flexShrink: 0 }}
                     title="Retroceder 10 segundos"
                     aria-label="Retroceder 10 segundos"
                   >
-                    <RotateCcw size={16} />
+                    <RotateCcw size={15} />
                   </button>
 
                   <span className="tabular" style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', minWidth: 42 }}>
