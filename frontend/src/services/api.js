@@ -117,14 +117,18 @@ export const api = {
     const params = new URLSearchParams();
     if (listId) params.set('list', listId);
     const qs = params.toString();
-    return requestJson(`${baseUrl}/api/mix/${encodeURIComponent(videoId)}${qs ? `?${qs}` : ''}`);
+    return requestJson(`/api/mix/${encodeURIComponent(videoId)}${qs ? `?${qs}` : ''}`, {}, baseUrl);
   },
   getPersonalMixes: (seeds = [], baseUrl = getDefaultServerUrl()) =>
-    requestJson(`${baseUrl}/api/mixes`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ seeds }),
-    }),
+    requestJson(
+      '/api/mixes',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ seeds }),
+      },
+      baseUrl
+    ),
 };
 
 /**
