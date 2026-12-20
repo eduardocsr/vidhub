@@ -572,11 +572,13 @@ async function streamHdWithFfmpeg(req, res, next, quality) {
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const skipCache = attempt > 0;
-      const video = await getVideoDetails(req.params.id, { skipCache });
+      const video = await getVideoDetails(req.params.id, { skipCache, forceYtdlp: skipCache });
       const hdVideo =
         quality === '1080'
           ? (video.streams?.video1080 || video.streams?.video720)
-          : (video.streams?.video720 || video.streams?.video1080);
+          : quality === '360'
+            ? (video.streams?.video360 || video.streams?.video720)
+            : (video.streams?.video720 || video.streams?.video1080);
       const audio = video.streams?.audioOnly;
 
       if (!hdVideo?.url || !audio?.url) {
@@ -636,6 +638,23 @@ app.get('/api/stream/:id', async (req, res, next) => {
     if (hasFf) {
       const handled = await streamHdWithFfmpeg(req, res, next, quality);
       if (handled) return;
+    }
+  }
+
+  // En 360p: si youtubei.js resolvió video360 + audioOnly en ~250ms (sin pista combinada) y hay ffmpeg,
+  // hacer remux instantáneo con -c copy para evitar el cold start de yt-dlp incluso en Video 360p
+  if (mode === 'video' && quality === '360' && req.method !== 'HEAD') {
+    try {
+      const hasFf = await checkFfmpegAvailable();
+      if (hasFf) {
+        const video = await getVideoDetails(req.params.id);
+        if (!video.streams?.videoWithAudio?.url && video.streams?.video360?.url && video.streams?.audioOnly?.url) {
+          const handled = await streamHdWithFfmpeg(req, res, next, '360');
+          if (handled) return;
+        }
+      }
+    } catch {
+      // Continuar al flujo progresivo estándar con fallback yt-dlp
     }
   }
 

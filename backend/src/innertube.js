@@ -220,6 +220,10 @@ async function extractVideoWithInnertube(videoId) {
         .filter((f) => f && f.has_audio && !f.has_video)
         .sort((a, b) => scoreAudioFormat(b) - scoreAudioFormat(a));
 
+      const video360Candidates = adaptiveFormats
+        .filter((f) => f && f.has_video && !f.has_audio && scoreVideoOnlyFormat(f, 360) > 0)
+        .sort((a, b) => scoreVideoOnlyFormat(b, 360) - scoreVideoOnlyFormat(a, 360));
+
       const video720Candidates = adaptiveFormats
         .filter((f) => f && f.has_video && !f.has_audio && scoreVideoOnlyFormat(f, 720) > 0)
         .sort((a, b) => scoreVideoOnlyFormat(b, 720) - scoreVideoOnlyFormat(a, 720));
@@ -231,14 +235,16 @@ async function extractVideoWithInnertube(videoId) {
       const player = yt.session?.player;
       const bestCombinedFmt = combinedCandidates[0] || null;
       const bestAudioFmt = audioCandidates[0] || bestCombinedFmt || null;
+      const best360Fmt = video360Candidates[0] || null;
       const best720Fmt = video720Candidates[0] || null;
       const best1080Fmt = video1080Candidates[0] || null;
 
-      const [combinedUrl, audioUrl, v720Url, v1080Url] = await Promise.all([
+      const [combinedUrl, audioUrl, v360Url, v720Url, v1080Url] = await Promise.all([
         resolveFormatUrl(bestCombinedFmt, player).catch(() => null),
         bestAudioFmt === bestCombinedFmt
           ? Promise.resolve(null)
           : resolveFormatUrl(bestAudioFmt, player).catch(() => null),
+        resolveFormatUrl(best360Fmt, player).catch(() => null),
         resolveFormatUrl(best720Fmt, player).catch(() => null),
         resolveFormatUrl(best1080Fmt, player).catch(() => null),
       ]);
@@ -275,6 +281,7 @@ async function extractVideoWithInnertube(videoId) {
         ? mapStreamObj(bestAudioFmt || bestCombinedFmt, resolvedAudioUrl, client)
         : null;
 
+      const video360 = v360Url ? mapStreamObj(best360Fmt, v360Url, client) : null;
       const video720 = v720Url ? mapStreamObj(best720Fmt, v720Url, client) : null;
       const video1080 = v1080Url ? mapStreamObj(best1080Fmt, v1080Url, client) : null;
 
@@ -303,6 +310,7 @@ async function extractVideoWithInnertube(videoId) {
         streams: {
           videoWithAudio: videoStream,
           audioOnly: audioStream,
+          video360,
           video720,
           video1080,
           hlsManifestUrl,
