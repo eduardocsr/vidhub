@@ -6,6 +6,7 @@ const { spawn } = require('child_process');
 const express = require('express');
 const cors = require('cors');
 const {
+  initInnertube,
   isValidYoutubeId,
   getYtdlpVersion,
   checkFfmpegAvailable,
@@ -1066,6 +1067,8 @@ app.use((err, _req, res, _next) => {
 
 const server = app.listen(PORT, HOST, () => {
   console.log(`[VidHub Backend] Escuchando en http://${HOST}:${PORT}`);
+  // Pre-inicializar cliente único reutilizable de youtubei.js al arrancar el servidor
+  initInnertube().catch(() => {});
 });
 
 // Auto-actualización programada silenciosa de yt-dlp (Diaria o Semanal a las 4:00 AM)

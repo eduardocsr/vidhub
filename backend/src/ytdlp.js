@@ -1,4 +1,5 @@
 const { execFile, spawn } = require('child_process');
+const { initInnertube, extractVideoWithInnertube } = require('./innertube');
 
 const MAX_BUFFER = 25 * 1024 * 1024; // 25 MB para soportar JSON extensos de yt-dlp -J
 const DEFAULT_TIMEOUT_MS = Number(process.env.YTDLP_TIMEOUT_MS) || 60 * 1000; // 60s por consulta
@@ -659,9 +660,10 @@ async function extractVideoWithYtdlp(id) {
 
 /**
  * Obtiene metadatos completos y URLs directas de stream para un video de YouTube,
+ * intentando primero `youtubei.js` en memoria (rápido) con respaldo automático a `yt-dlp`,
  * con caché en memoria (TTL 45m) y deduplicación de peticiones concurrentes.
  */
-async function getVideoDetails(videoId, { skipCache = false } = {}) {
+async function getVideoDetails(videoId, { skipCache = false, forceYtdlp = false } = {}) {
   const id = String(videoId || '').trim();
   if (!isValidYoutubeId(id)) {
     const err = new Error('ID de video de YouTube inválido.');
@@ -671,23 +673,40 @@ async function getVideoDetails(videoId, { skipCache = false } = {}) {
 
   if (!skipCache) {
     const cached = getCachedVideo(id);
-    if (cached) return cached;
+    if (cached && (!forceYtdlp || cached._extractor !== 'youtubei.js')) {
+      return cached;
+    }
 
     // Si ya hay un refresco o una extracción en curso, reutilizar la misma promesa
     if (inFlightRefreshRequests.has(id)) {
       return inFlightRefreshRequests.get(id);
     }
-    if (inFlightVideoRequests.has(id)) {
+    if (!forceYtdlp && inFlightVideoRequests.has(id)) {
       return inFlightVideoRequests.get(id);
     }
   } else if (inFlightRefreshRequests.has(id)) {
-    // Evitar lanzar múltiples yt-dlp paralelos si varios Range requests reciben 403 a la vez
+    // Evitar lanzar múltiples extracciones paralelas si varios Range requests reciben 403 a la vez
     return inFlightRefreshRequests.get(id);
   }
 
-  const targetMap = skipCache ? inFlightRefreshRequests : inFlightVideoRequests;
+  const targetMap = skipCache || forceYtdlp ? inFlightRefreshRequests : inFlightVideoRequests;
   const fetchPromise = (async () => {
-    const payload = await extractVideoWithYtdlp(id);
+    let payload = null;
+    if (!forceYtdlp) {
+      try {
+        payload = await extractVideoWithInnertube(id);
+      } catch (err) {
+        console.warn(
+          `[VidHub Fast] youtubei.js falló para ${id}, usando fallback yt-dlp: ${err?.message || err}`
+        );
+      }
+    }
+
+    if (!payload) {
+      payload = await extractVideoWithYtdlp(id);
+      payload._extractor = 'yt-dlp';
+    }
+
     setCachedVideo(id, payload);
     return payload;
   })();
@@ -704,7 +723,7 @@ async function getVideoDetails(videoId, { skipCache = false } = {}) {
 
 /**
  * Resuelve rápidamente una entrada de stream por videoId + modo/calidad,
- * usando caché indexada y deduplicando extracciones en vuelo.
+ * usando caché indexada, `youtubei.js` como motor principal y fallback automático a `yt-dlp`.
  */
 async function resolveStreamDetails(videoId, mode = 'video', quality = '360', { skipCache = false } = {}) {
   const id = String(videoId || '').trim();
@@ -719,9 +738,20 @@ async function resolveStreamDetails(videoId, mode = 'video', quality = '360', { 
     if (cachedEntry?.url) return cachedEntry;
   }
 
-  const video = await getVideoDetails(id, { skipCache });
-  const { streamObj, url } = selectStreamFromPayload(video, mode, quality);
-  return { video, streamObj, url };
+  // Si viene de un reintento por 403/410 (skipCache=true), forzar respaldo directo con yt-dlp
+  let video = await getVideoDetails(id, { skipCache, forceYtdlp: skipCache });
+  let selected = selectStreamFromPayload(video, mode, quality);
+
+  // Si youtubei.js no entregó el formato específico pedido (ej. video combinado 360p), caer a yt-dlp
+  if (!selected.url && video?._extractor === 'youtubei.js') {
+    console.warn(
+      `[VidHub Fast] youtubei.js falló para ${id}, usando fallback yt-dlp: sin formato ${mode}/${quality} reproducible`
+    );
+    video = await getVideoDetails(id, { skipCache: true, forceYtdlp: true });
+    selected = selectStreamFromPayload(video, mode, quality);
+  }
+
+  return { video, streamObj: selected.streamObj, url: selected.url };
 }
 
 /**
@@ -1193,6 +1223,7 @@ async function checkFfmpegAvailable() {
 }
 
 module.exports = {
+  initInnertube,
   isValidYoutubeId,
   getYtdlpVersion,
   checkFfmpegAvailable,
